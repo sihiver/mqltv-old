@@ -947,39 +947,33 @@ public class LauncherFragment extends Fragment implements LauncherCardAdapter.Li
             return;
         }
 
-        int[] rootLoc = new int[2];
-        rootLayout.getLocationOnScreen(rootLoc);
-        int[] cardLoc = new int[2];
-        cardView.getLocationOnScreen(cardLoc);
-
-        // Compensate for any ongoing RecyclerView ItemAnimator translation on cardView or its ancestors
-        float animTransX = 0f;
-        float animTransY = 0f;
-        View p = cardView;
-        while (p != null && p != appsList && p != rootLayout) {
-            animTransX += p.getTranslationX();
-            animTransY += p.getTranslationY();
-            if (p.getParent() instanceof View) {
-                p = (View) p.getParent();
-            } else {
-                break;
-            }
-        }
-
         float cardW = cardView.getWidth();
         float cardH = cardView.getHeight();
+        float centerX;
+        float centerY;
 
-        float scaleX = cardView.getScaleX();
-        float scaleY = cardView.getScaleY();
-
-        // When a view is scaled around its center (pivot = width/2, height/2),
-        // getLocationOnScreen maps (0,0) to screen, which shifts top-left by (scale - 1) * dim / 2.
-        // Therefore, the true visual center on screen is cardLoc + (dim * scale) / 2.
-        float trueCenterX = cardLoc[0] + (cardW * scaleX) / 2f;
-        float trueCenterY = cardLoc[1] + (cardH * scaleY) / 2f;
-
-        float centerX = trueCenterX - rootLoc[0] - animTransX;
-        float centerY = trueCenterY - rootLoc[1] - animTransY;
+        if (rootLayout instanceof ViewGroup) {
+            try {
+                android.graphics.Rect r = new android.graphics.Rect(0, 0, cardView.getWidth(), cardView.getHeight());
+                ((ViewGroup) rootLayout).offsetDescendantRectToMyCoords(cardView, r);
+                centerX = r.exactCenterX();
+                centerY = r.exactCenterY();
+            } catch (IllegalArgumentException ignored) {
+                int[] rootLoc = new int[2];
+                rootLayout.getLocationOnScreen(rootLoc);
+                int[] cardLoc = new int[2];
+                cardView.getLocationOnScreen(cardLoc);
+                centerX = cardLoc[0] + (cardW * cardView.getScaleX()) / 2f - rootLoc[0];
+                centerY = cardLoc[1] + (cardH * cardView.getScaleY()) / 2f - rootLoc[1];
+            }
+        } else {
+            int[] rootLoc = new int[2];
+            rootLayout.getLocationOnScreen(rootLoc);
+            int[] cardLoc = new int[2];
+            cardView.getLocationOnScreen(cardLoc);
+            centerX = cardLoc[0] + (cardW * cardView.getScaleX()) / 2f - rootLoc[0];
+            centerY = cardLoc[1] + (cardH * cardView.getScaleY()) / 2f - rootLoc[1];
+        }
 
         float density = getResources().getDisplayMetrics().density;
         float pad = 6f * density;

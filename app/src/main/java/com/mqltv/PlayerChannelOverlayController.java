@@ -150,16 +150,13 @@ public final class PlayerChannelOverlayController {
         }
 
         if (header != null) {
-            header.setOnClickListener(v -> {
-                // no-op; header is mainly for category navigation
-            });
-            header.setFocusable(true);
-            header.setFocusableInTouchMode(true);
+            header.setFocusable(false);
+            header.setFocusableInTouchMode(false);
         }
 
         if (categoryText != null) {
-            categoryText.setFocusable(true);
-            categoryText.setFocusableInTouchMode(true);
+            categoryText.setFocusable(false);
+            categoryText.setFocusableInTouchMode(false);
         }
 
         View left = activity.findViewById(R.id.player_channel_overlay_arrow_left);
@@ -440,15 +437,6 @@ public final class PlayerChannelOverlayController {
 
         if (key == KeyEvent.KEYCODE_DPAD_UP) {
             if (shouldThrottleDirectionalNav(key, repeat, event.getEventTime())) return true;
-            // Boundary: when already at the first row, move focus to header instead of forcing
-            // a focus/scroll operation that can crash on some TV devices.
-            int curPos = getFocusedListAdapterPosition();
-            if (curPos == 0) {
-                if (header != null && header.requestFocus()) return true;
-                if (categoryText != null && categoryText.requestFocus()) return true;
-                if (list != null) list.requestFocus();
-                return true;
-            }
             moveFocusByDelta(-1);
             return true;
         }
@@ -820,28 +808,13 @@ public final class PlayerChannelOverlayController {
         int count = adapter.getItemCount();
         if (count <= 0) return;
 
-        // Prefer moving the actual focus highlight (best UX) and only scroll when needed.
         View focused = activity.getCurrentFocus();
-        // If the RecyclerView itself is focused, try to focus the current/first row first.
         if (focused == list) {
             int startPos = focusedAdapterPosition;
             if (startPos == RecyclerView.NO_POSITION) startPos = adapter.findPositionById(currentId);
             if (startPos == RecyclerView.NO_POSITION) startPos = 0;
             focusAdapterPosition(startPos);
             return;
-        }
-        if (focused != null) {
-            View directNext = focused.focusSearch(delta > 0 ? View.FOCUS_DOWN : View.FOCUS_UP);
-            if (directNext != null && directNext != focused && directNext.requestFocus()) {
-                int pos = getAdapterPositionForView(directNext);
-                if (pos != RecyclerView.NO_POSITION) focusedAdapterPosition = pos;
-                pendingFocusPosition = RecyclerView.NO_POSITION;
-                if (pendingFocusRunnable != null) {
-                    MAIN.removeCallbacks(pendingFocusRunnable);
-                    pendingFocusRunnable = null;
-                }
-                return;
-            }
         }
 
         int current = RecyclerView.NO_POSITION;
@@ -857,8 +830,54 @@ public final class PlayerChannelOverlayController {
         }
 
         int next = current + delta;
-        if (next < 0) next = 0;
-        if (next >= count) next = count - 1;
+        if (next < 0 || next >= count) {
+            return;
+        }
+
+        int stepPx = 0;
+        View refChild = (focused != null) ? list.findContainingItemView(focused) : null;
+        if (refChild == null && list.getChildCount() > 0) {
+            refChild = list.getChildAt(0);
+        }
+        if (refChild != null) {
+            RecyclerView.LayoutParams lp = (RecyclerView.LayoutParams) refChild.getLayoutParams();
+            stepPx = refChild.getHeight() + (lp != null ? lp.topMargin + lp.bottomMargin : 0);
+        }
+        if (stepPx <= 0) {
+            stepPx = Math.round(56f * activity.getResources().getDisplayMetrics().density);
+        }
+
+        RecyclerView.ViewHolder vh = list.findViewHolderForAdapterPosition(next);
+        if (vh == null) {
+            list.scrollBy(0, delta > 0 ? stepPx : -stepPx);
+            vh = list.findViewHolderForAdapterPosition(next);
+        }
+
+        if (vh != null && vh.itemView != null) {
+            RecyclerView.LayoutParams lp = (RecyclerView.LayoutParams) vh.itemView.getLayoutParams();
+            int topMargin = lp != null ? lp.topMargin : 0;
+            int bottomMargin = lp != null ? lp.bottomMargin : 0;
+            int itemTop = vh.itemView.getTop() - topMargin;
+            int itemBottom = vh.itemView.getBottom() + bottomMargin;
+            int minTop = list.getPaddingTop();
+            int maxBottom = list.getHeight() - list.getPaddingBottom();
+
+            if (itemTop < minTop) {
+                list.scrollBy(0, itemTop - minTop);
+            } else if (itemBottom > maxBottom) {
+                list.scrollBy(0, itemBottom - maxBottom);
+            }
+
+            if (vh.itemView.requestFocus()) {
+                focusedAdapterPosition = next;
+                pendingFocusPosition = RecyclerView.NO_POSITION;
+                if (pendingFocusRunnable != null) {
+                    MAIN.removeCallbacks(pendingFocusRunnable);
+                    pendingFocusRunnable = null;
+                }
+                return;
+            }
+        }
 
         focusAdapterPosition(next);
     }

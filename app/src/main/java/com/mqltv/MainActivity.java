@@ -42,6 +42,7 @@ public class MainActivity extends FragmentActivity {
             // If launched after login with a target destination, navigate there.
             String dest = getIntent() != null ? getIntent().getStringExtra(LoginActivity.EXTRA_AFTER_LOGIN_DEST) : null;
             if (LoginActivity.DEST_LIVE_TV.equals(dest)) {
+                getIntent().removeExtra(LoginActivity.EXTRA_AFTER_LOGIN_DEST);
                 showDestination(NavDestination.LIVE_TV);
             }
         }
@@ -57,6 +58,13 @@ public class MainActivity extends FragmentActivity {
         homeFocusPosition = 4;
         homeAppsIndex = 0;
         persistHomeState();
+
+        String dest = intent != null ? intent.getStringExtra(LoginActivity.EXTRA_AFTER_LOGIN_DEST) : null;
+        if (LoginActivity.DEST_LIVE_TV.equals(dest)) {
+            intent.removeExtra(LoginActivity.EXTRA_AFTER_LOGIN_DEST);
+            showDestination(NavDestination.LIVE_TV);
+            return;
+        }
 
         androidx.fragment.app.Fragment f = getSupportFragmentManager().findFragmentById(R.id.content_container);
         if (f instanceof LauncherFragment) {

@@ -666,7 +666,8 @@ public class PlayerActivity extends FragmentActivity {
         if (channel == null || isFinishing()) return;
 
         int currentId = getIntent().getIntExtra(Constants.EXTRA_CHANNEL_ID, 0);
-        if (channel.getId() == currentId) return;
+        if (currentId != 0 && channel.getId() == currentId) return;
+        getIntent().putExtra(Constants.EXTRA_CHANNEL_ID, channel.getId());
 
         if (!LoginGuard.ensureLoggedIn(this, LoginActivity.DEST_LIVE_TV)) return;
         if (!SubscriptionGuard.ensureNotExpired(this)) return;

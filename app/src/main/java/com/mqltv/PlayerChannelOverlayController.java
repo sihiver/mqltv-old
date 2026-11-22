@@ -200,31 +200,35 @@ public final class PlayerChannelOverlayController {
     private boolean isCurrentChannel(@Nullable Channel channel) {
         if (channel == null) return false;
         if (currentId != 0 && channel.getId() == currentId) return true;
-        
-        // Fallback checks to prevent unnecessary restarts if ID somehow didn't match
-        Channel playing = pickChannelToBind(allChannels, currentId);
-        if (playing != null) {
-            if (playing.getTitle() != null && playing.getTitle().equals(channel.getTitle())) return true;
+        if (currentId == 0 && channel.getId() == 0) {
+            Channel playing = pickChannelToBind(allChannels, currentId);
+            if (playing != null && playing.getUrl() != null && playing.getUrl().equals(channel.getUrl())) {
+                return true;
+            }
         }
         return false;
     }
 
     /**
-     * Switches playback only when the target differs from the active channel.
-     * Overlay stays open until the user explicitly presses BACK.
+     * Switches playback only when the target differs from the active channel,
+     * hides the channel list overlay, and shows the centered quick info banner.
      */
     private void playChannelIfChanged(@Nullable Channel channel) {
         if (channel == null) return;
         clearTypedNumber();
-        if (isCurrentChannel(channel)) {
-            return;
+        boolean wasOverlayVisible = isVisible();
+        boolean changed = !isCurrentChannel(channel);
+        if (changed) {
+            currentId = channel.getId();
+            adapter.setCurrentId(currentId);
         }
-        currentId = channel.getId();
-        adapter.setCurrentId(currentId);
-        if (isVisible() && infoCard != null) {
-            infoCard.setVisibility(View.GONE);
+        if (wasOverlayVisible) {
+            hide();
+            showQuickInfoBannerForChannelId(channel.getId());
         }
-        launcher.play(channel);
+        if (changed) {
+            launcher.play(channel);
+        }
     }
 
     public boolean isVisible() {

@@ -39,6 +39,7 @@ public class LoginActivity extends FragmentActivity {
     private TextView status;
 
     public static final String EXTRA_AFTER_LOGIN_DEST = "afterLoginDest";
+    public static final String EXTRA_AUTH_CHANGED = "authChanged";
     public static final String DEST_LIVE_TV = "live_tv";
 
     @Override
@@ -290,6 +291,7 @@ public class LoginActivity extends FragmentActivity {
                     setStatus("Login berhasil");
 
                     Intent i = new Intent(LoginActivity.this, MainActivity.class);
+                    i.putExtra(EXTRA_AUTH_CHANGED, true);
                     // If caller asked to go somewhere after login, keep that intent.
                     String dest = getIntent() != null ? getIntent().getStringExtra(EXTRA_AFTER_LOGIN_DEST) : null;
                     if (dest != null && !dest.trim().isEmpty()) {

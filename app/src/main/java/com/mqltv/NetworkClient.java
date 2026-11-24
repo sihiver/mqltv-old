@@ -103,6 +103,14 @@ public final class NetworkClient {
     }
 
     /**
+     * Client for external media streams & DRM license requests using Conscrypt + bundled CAs,
+     * without attaching MQL-TV backend Authorization headers or auth-refresh interceptors.
+     */
+    public static OkHttpClient getStreamClient() {
+        return getRawClient();
+    }
+
+    /**
      * Client for downloading channel logos using Conscrypt + bundled modern CA certificates.
      */
     public static OkHttpClient getLogoClient(String ignoredHost) {
@@ -372,11 +380,35 @@ public final class NetworkClient {
             }
 
             X509TrustManager extraTm = buildExtraTrustManager(provider, context);
+            X509TrustManager androidCaTm = buildAndroidCaStoreTrustManager(provider);
             if (systemTm != null && extraTm != null) {
-                return new CompositeTrustManager(systemTm, extraTm);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    return Api24TrustManager.wrap(systemTm, androidCaTm, extraTm);
+                }
+                return new CompositeTrustManager(systemTm, androidCaTm, extraTm);
             }
             if (systemTm != null) return systemTm;
+            if (androidCaTm != null) return androidCaTm;
             if (extraTm != null) return extraTm;
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    @Nullable
+    private static X509TrustManager buildAndroidCaStoreTrustManager(@Nullable java.security.Provider provider) {
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidCAStore");
+            ks.load(null, null);
+            TrustManagerFactory tmf = provider == null
+                    ? TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+                    : TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm(), provider);
+            tmf.init(ks);
+            for (TrustManager tm : tmf.getTrustManagers()) {
+                if (tm instanceof X509TrustManager) {
+                    return (X509TrustManager) tm;
+                }
+            }
         } catch (Exception ignored) {
         }
         return null;
@@ -394,6 +426,8 @@ public final class NetworkClient {
             index = loadExtraCaFromRaw(context, cf, ks, R.raw.digicert_global_root_g2, index);
             index = loadExtraCaFromRaw(context, cf, ks, R.raw.digicert_global_root_g3, index);
             index = loadExtraCaFromRaw(context, cf, ks, R.raw.isrg_root_x1, index);
+            index = loadExtraCaFromRaw(context, cf, ks, R.raw.amazon_root_ca_1, index);
+            index = loadExtraCaFromRaw(context, cf, ks, R.raw.starfield_services_root_g2, index);
             Log.d(TAG, "extra CA loaded count=" + index);
 
             TrustManagerFactory tmf = provider == null
@@ -425,13 +459,33 @@ public final class NetworkClient {
         return index;
     }
 
+    private static X509Certificate[] mergeIssuers(X509TrustManager... managers) {
+        int total = 0;
+        X509Certificate[][] lists = new X509Certificate[managers.length][];
+        for (int i = 0; i < managers.length; i++) {
+            lists[i] = managers[i] != null ? managers[i].getAcceptedIssuers() : new X509Certificate[0];
+            total += lists[i].length;
+        }
+        X509Certificate[] out = new X509Certificate[total];
+        int offset = 0;
+        for (X509Certificate[] list : lists) {
+            System.arraycopy(list, 0, out, offset, list.length);
+            offset += list.length;
+        }
+        return out;
+    }
+
     @SuppressLint("CustomX509TrustManager")
     private static final class CompositeTrustManager implements X509TrustManager {
         private final X509TrustManager primary;
+        @Nullable private final X509TrustManager fallbackSystem;
         private final X509TrustManager secondary;
 
-        private CompositeTrustManager(X509TrustManager primary, X509TrustManager secondary) {
+        private CompositeTrustManager(X509TrustManager primary,
+                                      @Nullable X509TrustManager fallbackSystem,
+                                      X509TrustManager secondary) {
             this.primary = primary;
+            this.fallbackSystem = fallbackSystem;
             this.secondary = secondary;
         }
 
@@ -440,6 +494,13 @@ public final class NetworkClient {
             try {
                 primary.checkClientTrusted(chain, authType);
             } catch (CertificateException e) {
+                if (fallbackSystem != null) {
+                    try {
+                        fallbackSystem.checkClientTrusted(chain, authType);
+                        return;
+                    } catch (CertificateException ignored) {
+                    }
+                }
                 secondary.checkClientTrusted(chain, authType);
             }
         }
@@ -449,18 +510,151 @@ public final class NetworkClient {
             try {
                 primary.checkServerTrusted(chain, authType);
             } catch (CertificateException e) {
+                if (fallbackSystem != null) {
+                    try {
+                        fallbackSystem.checkServerTrusted(chain, authType);
+                        return;
+                    } catch (CertificateException ignored) {
+                    }
+                }
                 secondary.checkServerTrusted(chain, authType);
             }
         }
 
         @Override
         public X509Certificate[] getAcceptedIssuers() {
-            X509Certificate[] a = primary.getAcceptedIssuers();
-            X509Certificate[] b = secondary.getAcceptedIssuers();
-            X509Certificate[] out = new X509Certificate[a.length + b.length];
-            System.arraycopy(a, 0, out, 0, a.length);
-            System.arraycopy(b, 0, out, a.length, b.length);
-            return out;
+            return mergeIssuers(primary, fallbackSystem, secondary);
+        }
+    }
+
+    @androidx.annotation.RequiresApi(api = Build.VERSION_CODES.N)
+    private static final class Api24TrustManager {
+        static X509TrustManager wrap(X509TrustManager primary,
+                                     @Nullable X509TrustManager fallbackSystem,
+                                     X509TrustManager secondary) {
+            return new ExtendedCompositeTrustManager(primary, fallbackSystem, secondary);
+        }
+
+        @SuppressLint("CustomX509TrustManager")
+        private static final class ExtendedCompositeTrustManager extends javax.net.ssl.X509ExtendedTrustManager {
+            private final X509TrustManager primary;
+            @Nullable private final X509TrustManager fallbackSystem;
+            private final X509TrustManager secondary;
+
+            private ExtendedCompositeTrustManager(X509TrustManager primary,
+                                                  @Nullable X509TrustManager fallbackSystem,
+                                                  X509TrustManager secondary) {
+                this.primary = primary;
+                this.fallbackSystem = fallbackSystem;
+                this.secondary = secondary;
+            }
+
+            private static void checkServer(@Nullable X509TrustManager tm,
+                                            X509Certificate[] chain, String authType,
+                                            @Nullable java.net.Socket socket,
+                                            @Nullable javax.net.ssl.SSLEngine engine) throws CertificateException {
+                if (tm == null) throw new CertificateException("missing trust manager");
+                if (tm instanceof javax.net.ssl.X509ExtendedTrustManager) {
+                    javax.net.ssl.X509ExtendedTrustManager ext = (javax.net.ssl.X509ExtendedTrustManager) tm;
+                    if (socket != null) {
+                        ext.checkServerTrusted(chain, authType, socket);
+                        return;
+                    }
+                    if (engine != null) {
+                        ext.checkServerTrusted(chain, authType, engine);
+                        return;
+                    }
+                }
+                tm.checkServerTrusted(chain, authType);
+            }
+
+            private static void checkClient(@Nullable X509TrustManager tm,
+                                            X509Certificate[] chain, String authType,
+                                            @Nullable java.net.Socket socket,
+                                            @Nullable javax.net.ssl.SSLEngine engine) throws CertificateException {
+                if (tm == null) throw new CertificateException("missing trust manager");
+                if (tm instanceof javax.net.ssl.X509ExtendedTrustManager) {
+                    javax.net.ssl.X509ExtendedTrustManager ext = (javax.net.ssl.X509ExtendedTrustManager) tm;
+                    if (socket != null) {
+                        ext.checkClientTrusted(chain, authType, socket);
+                        return;
+                    }
+                    if (engine != null) {
+                        ext.checkClientTrusted(chain, authType, engine);
+                        return;
+                    }
+                }
+                tm.checkClientTrusted(chain, authType);
+            }
+
+            private void verifyServer(X509Certificate[] chain, String authType,
+                                      @Nullable java.net.Socket socket,
+                                      @Nullable javax.net.ssl.SSLEngine engine) throws CertificateException {
+                try {
+                    checkServer(primary, chain, authType, socket, engine);
+                } catch (CertificateException e) {
+                    if (fallbackSystem != null) {
+                        try {
+                            checkServer(fallbackSystem, chain, authType, socket, engine);
+                            return;
+                        } catch (CertificateException ignored) {
+                        }
+                    }
+                    checkServer(secondary, chain, authType, socket, engine);
+                }
+            }
+
+            private void verifyClient(X509Certificate[] chain, String authType,
+                                      @Nullable java.net.Socket socket,
+                                      @Nullable javax.net.ssl.SSLEngine engine) throws CertificateException {
+                try {
+                    checkClient(primary, chain, authType, socket, engine);
+                } catch (CertificateException e) {
+                    if (fallbackSystem != null) {
+                        try {
+                            checkClient(fallbackSystem, chain, authType, socket, engine);
+                            return;
+                        } catch (CertificateException ignored) {
+                        }
+                    }
+                    checkClient(secondary, chain, authType, socket, engine);
+                }
+            }
+
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+                verifyClient(chain, authType, null, null);
+            }
+
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType, java.net.Socket socket) throws CertificateException {
+                verifyClient(chain, authType, socket, null);
+            }
+
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType, javax.net.ssl.SSLEngine engine) throws CertificateException {
+                verifyClient(chain, authType, null, engine);
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+                verifyServer(chain, authType, null, null);
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType, java.net.Socket socket) throws CertificateException {
+                verifyServer(chain, authType, socket, null);
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType, javax.net.ssl.SSLEngine engine) throws CertificateException {
+                verifyServer(chain, authType, null, engine);
+            }
+
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+                return mergeIssuers(primary, fallbackSystem, secondary);
+            }
         }
     }
 }

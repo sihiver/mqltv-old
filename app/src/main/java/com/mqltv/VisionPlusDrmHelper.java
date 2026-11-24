@@ -10,6 +10,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.charset.Charset;
 import java.util.HashMap;
 import java.util.Locale;
@@ -87,7 +88,7 @@ public final class VisionPlusDrmHelper {
         HttpMediaDrmCallback callback = new HttpMediaDrmCallback(
                 request.getDefaultUrl(),
                 /* forceDefaultLicenseUrl= */ true,
-                new OkHttpHttpDataSource.Factory(NetworkClient.getClient(), "MQLTV"));
+                new OkHttpHttpDataSource.Factory(NetworkClient.getStreamClient(), "MQLTV"));
         try {
             return callback.executeProvisionRequest(uuid, request);
         } catch (MediaDrmCallbackException e) {
@@ -123,6 +124,65 @@ public final class VisionPlusDrmHelper {
         return httpBinaryPost(url, headers, challenge);
     }
 
+    private static final int MAX_LICENSE_RETRIES = 2;
+
+    private static boolean isTransientLicenseHttpCode(int code) {
+        return code == 404 || code == 408 || code == 429 || code >= 500;
+    }
+
+    private static byte[] executeLicenseCallWithRetry(Request request, String logPrefix)
+            throws IOException {
+        IOException lastError = null;
+        for (int attempt = 0; attempt <= MAX_LICENSE_RETRIES; attempt++) {
+            if (attempt > 0) {
+                long delayMs = 700L * attempt;
+                Log.w(TAG, logPrefix + " retry " + attempt + "/" + MAX_LICENSE_RETRIES
+                        + " in " + delayMs + "ms");
+                try {
+                    Thread.sleep(delayMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("license retry interrupted");
+                }
+            }
+            try (Response response = NetworkClient.getStreamClient().newCall(request).execute()) {
+                int code = response.code();
+                if (!response.isSuccessful()) {
+                    IOException err = new IOException("license HTTP " + code);
+                    if (isTransientLicenseHttpCode(code) && attempt < MAX_LICENSE_RETRIES) {
+                        lastError = err;
+                        continue;
+                    }
+                    throw err;
+                }
+                if (response.body() == null) {
+                    throw new IOException("empty license body");
+                }
+                return response.body().bytes();
+            } catch (IOException e) {
+                if (attempt < MAX_LICENSE_RETRIES && isRetryableIoError(e)) {
+                    lastError = e;
+                    continue;
+                }
+                throw e;
+            }
+        }
+        throw lastError != null ? lastError : new IOException("license request failed");
+    }
+
+    private static boolean isRetryableIoError(IOException e) {
+        if (e instanceof InterruptedIOException) return false;
+        String msg = e.getMessage();
+        if (msg != null && msg.startsWith("license HTTP ")) {
+            try {
+                int code = Integer.parseInt(msg.substring("license HTTP ".length()).trim());
+                return isTransientLicenseHttpCode(code);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return msg == null || (!msg.equals("empty license body"));
+    }
+
     private static byte[] httpBinaryPost(String url, Map<String, String> headers, byte[] body)
             throws IOException {
         Request.Builder builder = new Request.Builder().url(url);
@@ -130,17 +190,9 @@ public final class VisionPlusDrmHelper {
             builder.header(e.getKey(), e.getValue());
         }
         builder.post(RequestBody.create(OCTET_STREAM, body));
-        try (Response response = NetworkClient.getClient().newCall(builder.build()).execute()) {
-            if (!response.isSuccessful()) {
-                throw new IOException("license HTTP " + response.code());
-            }
-            if (response.body() == null) {
-                throw new IOException("empty license body");
-            }
-            byte[] raw = response.body().bytes();
-            Log.d(TAG, "Widevine license bytes=" + raw.length);
-            return raw;
-        }
+        byte[] raw = executeLicenseCallWithRetry(builder.build(), "Widevine");
+        Log.d(TAG, "Widevine license bytes=" + raw.length);
+        return raw;
     }
 
     private static byte[] fetchHttpLicense(ChannelPlaybackMeta meta, @Nullable byte[] challenge)
@@ -179,17 +231,10 @@ public final class VisionPlusDrmHelper {
             builder.get();
         }
 
-        try (Response response = NetworkClient.getClient().newCall(builder.build()).execute()) {
-            if (!response.isSuccessful()) {
-                throw new IOException("license HTTP " + response.code());
-            }
-            if (response.body() == null) {
-                throw new IOException("empty license body");
-            }
-            String text = response.body().string();
-            Log.d(TAG, "License response len=" + text.length());
-            return normalizeClearKeyLicense(text.trim(), body);
-        }
+        byte[] raw = executeLicenseCallWithRetry(builder.build(), "ClearKey");
+        String text = new String(raw, Charset.forName("UTF-8"));
+        Log.d(TAG, "License response len=" + text.length());
+        return normalizeClearKeyLicense(text.trim(), body);
     }
 
     private static byte[] normalizeClearKeyLicense(String raw, @Nullable byte[] challenge)

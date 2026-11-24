@@ -296,6 +296,33 @@ public class PlayerActivity extends FragmentActivity {
         super.onBackPressed();
     }
 
+    private static boolean isTransientDrmIoError(@Nullable Throwable error) {
+        boolean hasIo = false;
+        Throwable cur = error;
+        while (cur != null) {
+            String cls = cur.getClass().getName();
+            if (cls.contains("MediaDrm") || cls.contains("UnsupportedScheme")
+                    || cls.contains("NotProvisioned") || cls.contains("DeniedByServer")) {
+                return false;
+            }
+            if (cur instanceof java.io.IOException) {
+                String msg = cur.getMessage();
+                if (msg != null) {
+                    if (msg.contains("missing url_license")
+                            || msg.contains("Widevine butuh")
+                            || msg.contains("license HTTP 400")
+                            || msg.contains("license HTTP 401")
+                            || msg.contains("license HTTP 403")) {
+                        return false;
+                    }
+                }
+                hasIo = true;
+            }
+            cur = cur.getCause();
+        }
+        return hasIo;
+    }
+
     private int errorRetryCount = 0;
     private static final int MAX_AUTO_RETRIES = 3;
     private final Runnable retryRunnable = new Runnable() {
@@ -487,8 +514,11 @@ public class PlayerActivity extends FragmentActivity {
                     }
                 }
 
-                // 2. Auto-reconnect with exponential backoff for transient network/source hiccups
-                boolean isTransientNetworkOrSourceError = !isDecoderOrFormatError && !isDrmError && (
+                // 2. Auto-reconnect with exponential backoff for transient network/source/DRM-HTTP hiccups
+                boolean isTransientDrmHttp = isDrmError
+                        && !DrmCapabilities.isDashClearKeyUnsupportedOnThisDevice(drmMeta, playUrl)
+                        && isTransientDrmIoError(error);
+                boolean isTransientNetworkOrSourceError = !isDecoderOrFormatError && (isTransientDrmHttp || (!isDrmError && (
                         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
                         || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
                         || error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
@@ -498,7 +528,7 @@ public class PlayerActivity extends FragmentActivity {
                         || error.errorCode == PlaybackException.ERROR_CODE_UNSPECIFIED
                         || error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
                         || error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
-                );
+                )));
 
                 if (isTransientNetworkOrSourceError && errorRetryCount < MAX_AUTO_RETRIES) {
                     errorRetryCount++;

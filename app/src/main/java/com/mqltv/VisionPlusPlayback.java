@@ -47,7 +47,7 @@ public final class VisionPlusPlayback {
     public static HttpDataSource.Factory media3HttpFactory(Context context, @Nullable ChannelPlaybackMeta meta) {
         // OkHttp + Conscrypt (API 19) — HttpURLConnection often drops custom Referer/Origin on HLS.
         OkHttpHttpDataSource.Factory factory = new OkHttpHttpDataSource.Factory(
-                NetworkClient.getClient(),
+                NetworkClient.getStreamClient(),
                 Util.getUserAgent(context, "MQLTV"));
         Map<String, String> headers = mergedStreamHeaders(meta);
         if (!headers.isEmpty()) {

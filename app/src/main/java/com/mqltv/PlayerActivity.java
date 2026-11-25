@@ -50,6 +50,7 @@ public class PlayerActivity extends FragmentActivity {
     private ExoPlayer player;
     private PlayerView playerView;
     private ProgressBar loadingView;
+    @Nullable private StreamLoadingHelper loadingHelper;
 
     private PlayerChannelOverlayController channelOverlay;
     @Nullable private DefaultTrackSelector trackSelector;
@@ -184,6 +185,7 @@ public class PlayerActivity extends FragmentActivity {
             playerView.setKeepContentOnPlayerReset(true);
         }
         loadingView = findViewById(R.id.player_loading);
+        loadingHelper = new StreamLoadingHelper(idleHandler, loadingView);
 
         String title = getIntent().getStringExtra(Constants.EXTRA_TITLE);
         if (title != null) {
@@ -363,6 +365,10 @@ public class PlayerActivity extends FragmentActivity {
         }
 
         PresenceReporter.startPlayback(getApplicationContext(), title, url);
+        if (loadingHelper != null) {
+            loadingHelper.setStreamUrl(url);
+            loadingHelper.scheduleShow();
+        }
 
         trackSelector = new DefaultTrackSelector(this);
         visionPlusPlayback = meta != null && meta.isActive();
@@ -443,7 +449,9 @@ public class PlayerActivity extends FragmentActivity {
                 if (player != null) {
                     player.setVolume(1f);
                 }
-                if (loadingView != null) {
+                if (loadingHelper != null) {
+                    loadingHelper.hideNow();
+                } else if (loadingView != null) {
                     loadingView.setVisibility(View.GONE);
                 }
             }
@@ -463,7 +471,8 @@ public class PlayerActivity extends FragmentActivity {
 
             @Override
             public void onPlayerError(@NonNull PlaybackException error) {
-                if (loadingView != null) loadingView.setVisibility(View.GONE);
+                if (loadingHelper != null) loadingHelper.hideNow();
+                else if (loadingView != null) loadingView.setVisibility(View.GONE);
 
                 // 1. Live sliding window recovery: immediately jump back to live edge without error toast
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
@@ -535,6 +544,7 @@ public class PlayerActivity extends FragmentActivity {
                     long delayMs = errorRetryCount == 1 ? 1_500L : (errorRetryCount == 2 ? 3_000L : 5_000L);
                     android.util.Log.w("PlayerActivity", "Auto-retry (" + errorRetryCount + "/" + MAX_AUTO_RETRIES
                             + ") in " + delayMs + "ms due to " + error.getErrorCodeName());
+                    if (loadingHelper != null) loadingHelper.scheduleShow();
                     idleHandler.removeCallbacks(retryRunnable);
                     idleHandler.postDelayed(retryRunnable, delayMs);
                     return;
@@ -584,7 +594,14 @@ public class PlayerActivity extends FragmentActivity {
 
             @Override
             public void onPlaybackStateChanged(int state) {
-                if (loadingView != null) loadingView.setVisibility(View.GONE);
+                if (state == Player.STATE_BUFFERING) {
+                    if (loadingHelper != null && player != null && player.getPlayWhenReady()) {
+                        loadingHelper.scheduleShow();
+                    }
+                    return;
+                }
+                if (loadingHelper != null) loadingHelper.hideNow();
+                else if (loadingView != null) loadingView.setVisibility(View.GONE);
                 if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
                     isZapping = false;
                     if (player != null) player.setVolume(1f);
@@ -597,7 +614,8 @@ public class PlayerActivity extends FragmentActivity {
 
             @Override
             public void onIsLoadingChanged(boolean isLoading) {
-                if (loadingView != null) loadingView.setVisibility(View.GONE);
+                // Buffering spinner is driven by STATE_BUFFERING / STATE_READY / onRenderedFirstFrame
+                // so periodic live DASH/HLS manifest refreshes do not trigger loading indicators.
             }
         });
 
@@ -728,8 +746,10 @@ public class PlayerActivity extends FragmentActivity {
             try { prevCall.cancel(); } catch (Exception ignored) {}
         }
 
-        // Keep screen on last frame, do not show center loading spinner
-        if (loadingView != null) {
+        // Keep screen on last frame until resolved; hide any previous spinner
+        if (loadingHelper != null) {
+            loadingHelper.hideNow();
+        } else if (loadingView != null) {
             loadingView.setVisibility(View.GONE);
         }
         // Mute audio immediately so previous channel stops playing instantly
@@ -857,6 +877,10 @@ public class PlayerActivity extends FragmentActivity {
         if (meta != null) meta.putInIntent(getIntent());
 
         PresenceReporter.startPlayback(getApplicationContext(), targetTitle, streamUrl);
+        if (loadingHelper != null) {
+            loadingHelper.setStreamUrl(streamUrl);
+            loadingHelper.scheduleShow();
+        }
 
         visionPlusPlayback = meta != null && meta.isActive();
         if (visionPlusPlayback && trackSelector != null) {
@@ -877,6 +901,7 @@ public class PlayerActivity extends FragmentActivity {
 
     private void releasePlayer() {
         isZapping = false;
+        if (loadingHelper != null) loadingHelper.hideNow();
         idleHandler.removeCallbacks(retryRunnable);
         Call prevCall = activeZapCall;
         if (prevCall != null) {

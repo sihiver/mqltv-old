@@ -21,6 +21,7 @@ import android.widget.ProgressBar;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import java.io.IOException;
 
@@ -36,6 +37,7 @@ public class NativePlayerActivity extends Activity {
 
     private SurfaceView surfaceView;
     private ProgressBar loading;
+    @Nullable private StreamLoadingHelper loadingHelper;
     private ImageButton playPause;
 
     private MediaPlayer mediaPlayer;
@@ -232,6 +234,7 @@ public class NativePlayerActivity extends Activity {
 
         surfaceView = findViewById(R.id.native_surface_view);
         loading = findViewById(R.id.native_loading);
+        loadingHelper = new StreamLoadingHelper(mainHandler, loading);
         View controls = findViewById(R.id.native_controls_container);
         playPause = findViewById(R.id.native_btn_play_pause);
 
@@ -253,6 +256,9 @@ public class NativePlayerActivity extends Activity {
         channelOverlay.showQuickInfoBannerForChannelId(currentId);
 
         PresenceReporter.startPlayback(getApplicationContext(), title, url);
+        if (loadingHelper != null) {
+            loadingHelper.setStreamUrl(url);
+        }
 
         if (url == null || url.trim().isEmpty()) {
             Toast.makeText(this, "URL kosong", Toast.LENGTH_SHORT).show();
@@ -357,8 +363,8 @@ public class NativePlayerActivity extends Activity {
             mp.setOnPreparedListener(player -> {
                 prepared = true;
                 nativeErrorRetryCount = 0;
-                // Keep loading visible until we actually see video rendering.
-                if (loading != null) loading.setVisibility(View.GONE);
+                // Keep loading visible until we actually see video rendering (for internet streams).
+                if (loadingHelper == null && loading != null) loading.setVisibility(View.GONE);
                 try {
                     // Start muted only on legacy devices to avoid audio leading the first frames.
                     if (DeviceQuirks.isZteB760H() || Build.VERSION.SDK_INT <= 19) {
@@ -486,6 +492,14 @@ public class NativePlayerActivity extends Activity {
     }
 
     private void showLoading(boolean show) {
+        if (loadingHelper != null) {
+            if (show) {
+                loadingHelper.scheduleShow(0L);
+            } else {
+                loadingHelper.hideNow();
+            }
+            return;
+        }
         if (loading != null) loading.setVisibility(View.GONE);
     }
 
@@ -589,6 +603,7 @@ public class NativePlayerActivity extends Activity {
     }
 
     private void releasePlayer() {
+        if (loadingHelper != null) loadingHelper.hideNow();
         abandonAudioFocus();
         MediaPlayer mp = mediaPlayer;
         mediaPlayer = null;

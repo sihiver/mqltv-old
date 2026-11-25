@@ -59,6 +59,7 @@ public class VlcPlayerActivity extends FragmentActivity {
     private TextView durationText;
     private View liveBadge;
     private ProgressBar loading;
+    @Nullable private StreamLoadingHelper loadingHelper;
     private boolean released = false;
 
     private PlayerChannelOverlayController channelOverlay;
@@ -227,6 +228,7 @@ public class VlcPlayerActivity extends FragmentActivity {
         videoContainer = findViewById(R.id.vlc_video_container);
 
         loading = findViewById(R.id.vlc_loading);
+        loadingHelper = new StreamLoadingHelper(uiHandler, loading);
         controls = findViewById(R.id.vlc_controls_container);
         playPause = findViewById(R.id.vlc_btn_play_pause);
         seekBar = findViewById(R.id.vlc_seekbar);
@@ -355,6 +357,10 @@ public class VlcPlayerActivity extends FragmentActivity {
 
         requestAudioFocus();
         PresenceReporter.startPlayback(getApplicationContext(), title, url);
+        if (loadingHelper != null) {
+            loadingHelper.setStreamUrl(url);
+            loadingHelper.scheduleShow();
+        }
 
         int currentId = getIntent().getIntExtra(Constants.EXTRA_CHANNEL_ID, 0);
         if (channelOverlay != null) {
@@ -440,19 +446,26 @@ public class VlcPlayerActivity extends FragmentActivity {
         // Video scale is handled by SurfaceView/TextureView layout.
         mediaPlayer.setEventListener(event -> {
             if (event.type == MediaPlayer.Event.Buffering) {
-                // TV-satellite style: never show center loading spinner
-                if (loading != null) loading.setVisibility(View.GONE);
+                if (loadingHelper != null) {
+                    if (event.getBuffering() < 100f) {
+                        loadingHelper.scheduleShow();
+                    } else {
+                        loadingHelper.hideNow();
+                    }
+                }
             }
             if (event.type == MediaPlayer.Event.EncounteredError) {
-                if (loading != null) loading.setVisibility(View.GONE);
                 if (vlcRetryCount < MAX_VLC_RETRIES) {
                     vlcRetryCount++;
                     long delayMs = vlcRetryCount == 1 ? 1500L : (vlcRetryCount == 2 ? 3000L : 5000L);
                     Log.w(TAG, "VLC EncounteredError: auto-retry " + vlcRetryCount + "/" + MAX_VLC_RETRIES + " in " + delayMs + "ms");
+                    if (loadingHelper != null) loadingHelper.scheduleShow();
                     uiHandler.removeCallbacks(vlcRetryRunnable);
                     uiHandler.postDelayed(vlcRetryRunnable, delayMs);
                     return;
                 }
+                if (loadingHelper != null) loadingHelper.hideNow();
+                else if (loading != null) loading.setVisibility(View.GONE);
                 isZapping = false;
                 if (mediaPlayer != null) {
                     try { mediaPlayer.setVolume(100); } catch (Exception ignored) {}
@@ -465,7 +478,8 @@ public class VlcPlayerActivity extends FragmentActivity {
                 isZapping = false;
                 vlcRetryCount = 0;
                 uiHandler.removeCallbacks(vlcRetryRunnable);
-                if (loading != null) loading.setVisibility(View.GONE);
+                if (loadingHelper != null) loadingHelper.hideNow();
+                else if (loading != null) loading.setVisibility(View.GONE);
                 if (mediaPlayer != null) {
                     try { mediaPlayer.setVolume(100); } catch (Exception ignored) {}
                 }
@@ -474,7 +488,8 @@ public class VlcPlayerActivity extends FragmentActivity {
                     || event.type == MediaPlayer.Event.Paused
                     || event.type == MediaPlayer.Event.Stopped
                     || event.type == MediaPlayer.Event.LengthChanged) {
-                if (loading != null) loading.setVisibility(View.GONE);
+                if (loadingHelper != null) loadingHelper.hideNow();
+                else if (loading != null) loading.setVisibility(View.GONE);
                 updateUiFromPlayer();
             }
         });
@@ -788,8 +803,10 @@ public class VlcPlayerActivity extends FragmentActivity {
             try { prevCall.cancel(); } catch (Exception ignored) {}
         }
 
-        // Keep screen on last frame, do not show center loading spinner
-        if (loading != null) {
+        // Keep screen on last frame until resolved; hide any previous spinner
+        if (loadingHelper != null) {
+            loadingHelper.hideNow();
+        } else if (loading != null) {
             loading.setVisibility(View.GONE);
         }
         // Mute audio immediately so previous channel stops playing instantly
@@ -919,6 +936,10 @@ public class VlcPlayerActivity extends FragmentActivity {
         if (meta != null) meta.putInIntent(getIntent());
 
         PresenceReporter.startPlayback(getApplicationContext(), targetTitle, streamUrl);
+        if (loadingHelper != null) {
+            loadingHelper.setStreamUrl(streamUrl);
+            loadingHelper.scheduleShow();
+        }
 
         if (mediaPlayer != null && libVLC != null) {
             try {
@@ -936,6 +957,7 @@ public class VlcPlayerActivity extends FragmentActivity {
 
     private void releasePlayer() {
         isZapping = false;
+        if (loadingHelper != null) loadingHelper.hideNow();
         uiHandler.removeCallbacks(vlcRetryRunnable);
         Call prevCall = activeZapCall;
         if (prevCall != null) {

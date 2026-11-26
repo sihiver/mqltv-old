@@ -482,7 +482,14 @@ public class SettingsFragment extends Fragment {
         TextView tvDevice = v.findViewById(R.id.tv_device_info);
         if (tvDevice != null) {
             String model = (Build.MANUFACTURER != null ? Build.MANUFACTURER : "") + " " + (Build.MODEL != null ? Build.MODEL : "");
-            String abi = Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : Build.CPU_ABI;
+            String abi;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
+                    && Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0) {
+                abi = Build.SUPPORTED_ABIS[0];
+            } else {
+                //noinspection deprecation
+                abi = Build.CPU_ABI;
+            }
             tvDevice.setText("Perangkat: " + model.trim() + " · Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ") · " + abi);
         }
 

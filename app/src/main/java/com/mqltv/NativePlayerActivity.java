@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.os.CountDownTimer;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Parcel;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.SurfaceHolder;
@@ -491,6 +492,10 @@ public class NativePlayerActivity extends Activity {
                 // Keep loading visible until we actually see video rendering (for internet streams).
                 if (loadingHelper == null && loading != null) loading.setVisibility(View.GONE);
                 try {
+                    // Configure HiSilicon HiMediaPlayer for live HTTP MPEG-TS/HLS so it does not
+                    // pause avplay in underrun state waiting for a 12-second VOD buffer after frame 1.
+                    applyHiSiliconLiveBufferConfig(player);
+
                     // Start muted only on legacy devices to avoid audio leading the first frames.
                     if (DeviceQuirks.isZteB760H() || Build.VERSION.SDK_INT <= 19) {
                         setMuted(true);
@@ -633,12 +638,107 @@ public class NativePlayerActivity extends Activity {
         if (loading != null) loading.setVisibility(View.GONE);
     }
 
+    // HiSilicon HiMediaPlayer invoke command IDs (verified from libhiplayer_adapter.so):
+    // 5306 = CMD_SET_BUFFER_SIZE_CONFIG (KB: total, start, enough, timeoutMs)
+    // 5308 = CMD_SET_BUFFER_TIME_CONFIG (ms: total, start, enough, timeoutMs)
+    // 5316 = CMD_SET_BUFFER_UNDERRUN (0 = disable underrun pause for real-time live streams)
+    private static final int HISI_CMD_SET_BUFFER_SIZE_CONFIG = 5306;
+    private static final int HISI_CMD_SET_BUFFER_TIME_CONFIG = 5308;
+    private static final int HISI_CMD_SET_BUFFER_UNDERRUN = 5316;
+
+    private static Boolean cachedHasHiSiliconMsp = null;
+
+    private static boolean isHiSiliconMspDevice() {
+        Boolean cached = cachedHasHiSiliconMsp;
+        if (cached != null) return cached;
+        boolean detected = DeviceQuirks.isHuaweiEc6108v9();
+        if (!detected) {
+            try {
+                detected = new java.io.File("/proc/msp").isDirectory();
+            } catch (Throwable ignored) {}
+        }
+        cachedHasHiSiliconMsp = detected;
+        return detected;
+    }
+
+    private static void invokeHiPlayerCommand(MediaPlayer mp, java.lang.reflect.Method newRequest,
+                                              java.lang.reflect.Method invoke, int cmd, int... args) {
+        Parcel req = null;
+        Parcel reply = null;
+        try {
+            req = (Parcel) newRequest.invoke(mp);
+            reply = Parcel.obtain();
+            if (req == null) return;
+            req.writeInt(cmd);
+            for (int a : args) {
+                req.writeInt(a);
+            }
+            invoke.invoke(mp, req, reply);
+            int res = reply.dataAvail() >= 4 ? reply.readInt() : 0;
+            Log.i(TAG, "HiPlayer invoke cmd=" + cmd + " ret=" + res);
+        } catch (Throwable t) {
+            Log.w(TAG, "HiPlayer invoke cmd=" + cmd + " failed: " + t.getMessage());
+        } finally {
+            if (req != null) {
+                try { req.recycle(); } catch (Throwable ignored) {}
+            }
+            if (reply != null) {
+                try { reply.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private void applyHiSiliconLiveBufferConfig(MediaPlayer mp) {
+        if (mp == null || !isHiSiliconMspDevice()) return;
+        try {
+            java.lang.reflect.Method newRequest = MediaPlayer.class.getMethod("newRequest");
+            java.lang.reflect.Method invoke = MediaPlayer.class.getMethod("invoke", Parcel.class, Parcel.class);
+            // 1. Disable post-preroll underrun avplay pause (same as HiPlayer's UDP/RTP live mode)
+            //    so raw live MPEG-TS streams (duration=0) don't freeze for seconds after frame 1.
+            invokeHiPlayerCommand(mp, newRequest, invoke, HISI_CMD_SET_BUFFER_UNDERRUN, 0);
+            // 2. Switch buffer thresholds to low-latency byte-size mode (KB):
+            //    Total=8192 KB, EventStart=64 KB, EventEnough=256 KB, TimeOut=15000 ms.
+            invokeHiPlayerCommand(mp, newRequest, invoke, HISI_CMD_SET_BUFFER_SIZE_CONFIG,
+                    8192, 64, 256, 15000);
+        } catch (Throwable t) {
+            Log.w(TAG, "HiPlayer live buffer config unavailable: " + t.getMessage());
+        }
+    }
+
     private void startNow(MediaPlayer player) {
         if (player == null) return;
         // Keep loading visible until VIDEO_RENDERING_START.
         player.start();
         started = true;
         updatePlayPauseUi();
+
+        // HiSilicon HiMediaPlayer does not emit standard MEDIA_INFO_VIDEO_RENDERING_START (3);
+        // poll briefly so spinner hides as soon as presentation clock advances (~300-600ms).
+        if (isHiSiliconMspDevice()) {
+            final Runnable quickRenderCheck = new Runnable() {
+                int checks = 0;
+                @Override
+                public void run() {
+                    if (mediaPlayer != player || firstVideoFrameRendered) return;
+                    checks++;
+                    try {
+                        if (player.isPlaying() && (player.getCurrentPosition() > 0 || checks >= 4)) {
+                            firstVideoFrameRendered = true;
+                            isBuffering = false;
+                            mainHandler.removeCallbacks(showBufferingIfStillBuffering);
+                            bufferingDebounceActive = false;
+                            showLoading(false);
+                            setMuted(false);
+                            return;
+                        }
+                    } catch (Throwable ignored) {}
+                    if (checks < 8) {
+                        mainHandler.postDelayed(this, 200);
+                    }
+                }
+            };
+            mainHandler.postDelayed(quickRenderCheck, 250);
+        }
 
         // Fallback: if video is already playing but the device never sends VIDEO_RENDERING_START,
         // don't keep the spinner forever.
@@ -648,7 +748,7 @@ public class NativePlayerActivity extends Activity {
                 try {
                     if (player.isPlaying()) {
                         isBuffering = false;
-                        loading.setVisibility(View.GONE);
+                        showLoading(false);
                     }
                 } catch (Throwable ignored) {
                 }

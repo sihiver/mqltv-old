@@ -45,6 +45,9 @@ public class VlcPlayerActivity extends FragmentActivity {
     private MediaPlayer mediaPlayer;
     private SurfaceView surfaceView;
     private TextureView textureView;
+    @Nullable private DeinterlaceGlVideoView glVideoView;
+    private boolean usingGlDeinterlace = false;
+    private boolean vlcPlaybackStarted = false;
     private IVLCVout vlcVout;
     private FrameLayout videoContainer;
 
@@ -177,6 +180,11 @@ public class VlcPlayerActivity extends FragmentActivity {
             final int fSarNum = sn;
             final int fSarDen = sd;
             runOnUiThread(() -> {
+                if (usingGlDeinterlace && glVideoView != null) {
+                    float par = (fSarNum > 0 && fSarDen > 0) ? ((float) fSarNum / (float) fSarDen) : 1.0f;
+                    glVideoView.setVideoGeometry(fVisibleW, fVisibleH, par);
+                    return;
+                }
                 View videoView = textureView != null && textureView.getVisibility() == View.VISIBLE
                         ? textureView : surfaceView;
                 VideoDisplayHelper.applySurfaceLayout(
@@ -382,8 +390,23 @@ public class VlcPlayerActivity extends FragmentActivity {
 
         // Network buffering options; read from preferences.
         int cachingMs = PlaybackPrefs.getVlcNetworkCaching(this);
-        // Safety floor for legacy devices to prevent "clock started too soon" lateness.
-        if (legacySdk && cachingMs < 3000) cachingMs = 5000;
+        int hwMode = PlaybackPrefs.getVlcHwDecoderMode(this);
+        final int hwModeFinal = hwMode;
+        boolean useHw = hwMode != PlaybackPrefs.VLC_HW_OFF;
+        boolean vlcDeinterlacePref = PlaybackPrefs.isVlcDeinterlaceEnabled(this);
+        boolean wantGlDeinterlace = useHw && vlcDeinterlacePref && videoContainer != null;
+        usingGlDeinterlace = wantGlDeinterlace;
+        vlcPlaybackStarted = false;
+        boolean useTexture = PlaybackPrefs.isVlcUseTexture(this);
+        // CPU deinterlace (yadif) cannot filter MediaCodec opaque HW frames; when useHw && vlcDeinterlacePref,
+        // GPU DeinterlaceGlVideoView handles deinterlacing at 0% CPU cost!
+        boolean deinterlace = !useHw && vlcDeinterlacePref;
+        int hwImpl = PlaybackPrefs.getVlcHwDecoderImpl(this);
+        boolean forceHwOnly = PlaybackPrefs.isVlcHwForceOnly(this);
+
+        // Only enforce high 5000ms preroll when legacy device is forced into slow SW decode.
+        if (legacySdk && !useHw && cachingMs < 3000) cachingMs = 5000;
+        else if (legacySdk && cachingMs > 2500) cachingMs = 2000;
         final int cachingMsFinal = cachingMs;
         options.add("--network-caching=" + cachingMsFinal);
         options.add("--live-caching=" + cachingMsFinal);
@@ -408,24 +431,14 @@ public class VlcPlayerActivity extends FragmentActivity {
             options.add("--clock-jitter=0");
             options.add("--clock-synchro=0");
         }
-        int hwMode = PlaybackPrefs.getVlcHwDecoderMode(this);
-        if (DeviceQuirks.isHuaweiEc6108v9() && hwMode == PlaybackPrefs.VLC_HW_PLUS) {
-            Log.w(TAG, "EC6108V9: disabling VLC HW+; using HW ON");
-            hwMode = PlaybackPrefs.VLC_HW_ON;
-        }
-        final int hwModeFinal = hwMode;
-        boolean useHw = hwMode != PlaybackPrefs.VLC_HW_OFF;
-        boolean useTexture = PlaybackPrefs.isVlcUseTexture(this);
-        boolean deinterlace = PlaybackPrefs.isVlcDeinterlaceEnabled(this);
-        int hwImpl = PlaybackPrefs.getVlcHwDecoderImpl(this);
-        boolean forceHwOnly = PlaybackPrefs.isVlcHwForceOnly(this);
 
         int vout = PlaybackPrefs.getVlcVout(this);
         if (useTexture) {
-            // Let LibVLC choose the appropriate SurfaceTexture vout unless android_display was explicitly picked
             if (vout == PlaybackPrefs.VLC_VOUT_ANDROID_DISPLAY) {
                 options.add("--vout=android_display");
-                options.add("--android-display-chroma=RV32");
+                if (!useHw) {
+                    options.add("--android-display-chroma=RV32");
+                }
             } else if (vout == PlaybackPrefs.VLC_VOUT_GLES2 && android.os.Build.VERSION.SDK_INT >= 23) {
                 options.add("--vout=gles2");
             }
@@ -439,9 +452,12 @@ public class VlcPlayerActivity extends FragmentActivity {
                     Log.w(TAG, "VLC vout android_surface removed in LibVLC 3; using android_display");
                 }
                 options.add("--vout=android_display");
-                // Always use 32-bit chroma (RV32) to prevent 16-bit color banding on modern TV displays
-                // and prevent frozen video on legacy SoCs.
-                options.add("--android-display-chroma=RV32");
+                // CRITICAL: Do NOT set --android-display-chroma=RV32 when HW decode is enabled!
+                // In LibVLC 3 display.c, forcing RV32 rejects VLC_CODEC_ANDROID_OPAQUE (mediacodec-dr)
+                // and falls back to software decode, freezing 1080i video on legacy STBs.
+                if (!useHw) {
+                    options.add("--android-display-chroma=RV32");
+                }
             }
         }
 
@@ -512,6 +528,29 @@ public class VlcPlayerActivity extends FragmentActivity {
             }
         });
 
+        if (wantGlDeinterlace) {
+            if (surfaceView != null) surfaceView.setVisibility(View.GONE);
+            if (textureView != null) textureView.setVisibility(View.GONE);
+            if (glVideoView == null) {
+                DeinterlaceGlVideoView glView = new DeinterlaceGlVideoView(this);
+                glVideoView = glView;
+                videoContainer.addView(glView, new FrameLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            glVideoView.setVisibility(View.VISIBLE);
+            glVideoView.setAdaptiveMode(false);
+            Log.i(TAG, "VLC GPU Deinterlace ACTIVE via DeinterlaceGlVideoView");
+            final String initialUrl = url;
+            glVideoView.setSurfaceListener(surface -> attachGlSurfaceToVlcAndPlay(surface, initialUrl));
+            return;
+        }
+
+        if (glVideoView != null) {
+            glVideoView.setSurfaceListener(null);
+            glVideoView.setVisibility(View.GONE);
+        }
+
         // Important for some STBs: attach views only after the layout is attached/measured.
         final int[] attachTries = new int[] {0};
         surfaceView.post(new Runnable() {
@@ -529,19 +568,20 @@ public class VlcPlayerActivity extends FragmentActivity {
                 }
 
             vlcVout = mediaPlayer.getVLCVout();
+            // CRITICAL: Never pass the same SurfaceView/TextureView to both setVideoView() and
+            // setSubtitlesView()! Sharing one Surface causes LibVLC's subtitle plane to lock the
+            // BufferQueue with CPU/EGL, blocking MediaCodec hardware direct rendering!
             if (useTexture) {
                 if (textureView != null) textureView.setVisibility(View.VISIBLE);
                 if (surfaceView != null) surfaceView.setVisibility(View.GONE);
                 if (textureView != null) {
                     vlcVout.setVideoView(textureView);
-                    vlcVout.setSubtitlesView(textureView);
                 }
             } else {
                 if (textureView != null) textureView.setVisibility(View.GONE);
                 if (surfaceView != null) surfaceView.setVisibility(View.VISIBLE);
                 if (surfaceView != null) {
                     vlcVout.setVideoView(surfaceView);
-                    vlcVout.setSubtitlesView(surfaceView);
                 }
             }
             vlcVout.addCallback(vlcVoutCallback);
@@ -667,6 +707,48 @@ public class VlcPlayerActivity extends FragmentActivity {
         return String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds);
     }
 
+    private void attachGlSurfaceToVlcAndPlay(@Nullable android.view.Surface surface, @NonNull String fallbackUrl) {
+        if (isFinishing() || released || !usingGlDeinterlace || mediaPlayer == null || libVLC == null) return;
+        if (surface == null || !surface.isValid()) return;
+
+        int vw = videoContainer != null ? videoContainer.getWidth() : 0;
+        int vh = videoContainer != null ? videoContainer.getHeight() : 0;
+        if (vw <= 0 || vh <= 0) {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            vw = dm.widthPixels > 0 ? dm.widthPixels : 1280;
+            vh = dm.heightPixels > 0 ? dm.heightPixels : 720;
+        }
+
+        try {
+            vlcVout = mediaPlayer.getVLCVout();
+            if (vlcVout.areViewsAttached()) {
+                vlcVout.removeCallback(vlcVoutCallback);
+                vlcVout.detachViews();
+            }
+            vlcVout.setVideoSurface(surface, null);
+            vlcVout.addCallback(vlcVoutCallback);
+            vlcVout.setWindowSize(vw, vh);
+            vlcVout.attachViews(voutLayoutListener);
+
+            if (!vlcPlaybackStarted) {
+                vlcPlaybackStarted = true;
+                String currentUrl = getIntent().getStringExtra(Constants.EXTRA_URL);
+                String targetUrl = (currentUrl != null && !currentUrl.trim().isEmpty()) ? currentUrl : fallbackUrl;
+                Media media = new Media(libVLC, Uri.parse(targetUrl));
+                ChannelPlaybackMeta meta = ChannelPlaybackMeta.fromIntent(getIntent());
+                configureVlcMedia(media, meta);
+                mediaPlayer.setMedia(media);
+                media.release();
+                mediaPlayer.play();
+
+                uiHandler.removeCallbacks(progressRunnable);
+                uiHandler.post(progressRunnable);
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed attaching GL deinterlace surface to VLC", t);
+        }
+    }
+
     @Override
     protected void onStop() {
         super.onStop();
@@ -679,6 +761,11 @@ public class VlcPlayerActivity extends FragmentActivity {
 
     @Override
     protected void onDestroy() {
+        if (glVideoView != null) {
+            glVideoView.setSurfaceListener(null);
+            glVideoView.releaseSurfaceResources();
+            glVideoView = null;
+        }
         if (channelOverlay != null) {
             channelOverlay.destroy();
             channelOverlay = null;
@@ -689,6 +776,10 @@ public class VlcPlayerActivity extends FragmentActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (glVideoView != null && usingGlDeinterlace) {
+            glVideoView.onResume();
+            glVideoView.refreshDisplayMode();
+        }
         resetIdleTimer();
         if (!PlaybackAccessEnforcer.ensureAccessOrFinish(this, LoginActivity.DEST_LIVE_TV)) return;
         uiHandler.removeCallbacks(accessTick);
@@ -713,6 +804,9 @@ public class VlcPlayerActivity extends FragmentActivity {
                     mediaPlayer.pause();
                 }
             } catch (Exception ignored) {}
+        }
+        if (glVideoView != null && usingGlDeinterlace) {
+            glVideoView.onPause();
         }
         super.onPause();
     }
@@ -748,23 +842,20 @@ public class VlcPlayerActivity extends FragmentActivity {
     private void configureVlcMedia(Media media, @Nullable ChannelPlaybackMeta meta) {
         if (media == null) return;
         boolean legacySdk = android.os.Build.VERSION.SDK_INT <= 19;
+        int hwMode = PlaybackPrefs.getVlcHwDecoderMode(this);
+        boolean useHw = hwMode != PlaybackPrefs.VLC_HW_OFF;
+        boolean deinterlace = !useHw && PlaybackPrefs.isVlcDeinterlaceEnabled(this);
+        int hwImpl = PlaybackPrefs.getVlcHwDecoderImpl(this);
+        boolean forceHwOnly = PlaybackPrefs.isVlcHwForceOnly(this);
+
         int cachingMs = PlaybackPrefs.getVlcNetworkCaching(this);
-        if (legacySdk && cachingMs < 3000) cachingMs = 5000;
+        if (legacySdk && !useHw && cachingMs < 3000) cachingMs = 5000;
+        else if (legacySdk && cachingMs > 2500) cachingMs = 2000;
         final int cachingMsFinal = cachingMs;
 
         int cores = 1;
         try { cores = Math.max(1, Runtime.getRuntime().availableProcessors()); } catch (Exception ignored) {}
         final int avThreadsFinal = legacySdk ? Math.min(2, cores) : Math.min(4, cores);
-
-        int hwMode = PlaybackPrefs.getVlcHwDecoderMode(this);
-        if (DeviceQuirks.isHuaweiEc6108v9() && hwMode == PlaybackPrefs.VLC_HW_PLUS) {
-            hwMode = PlaybackPrefs.VLC_HW_ON;
-        }
-        final int hwModeFinal = hwMode;
-        boolean useHw = hwMode != PlaybackPrefs.VLC_HW_OFF;
-        boolean deinterlace = PlaybackPrefs.isVlcDeinterlaceEnabled(this);
-        int hwImpl = PlaybackPrefs.getVlcHwDecoderImpl(this);
-        boolean forceHwOnly = PlaybackPrefs.isVlcHwForceOnly(this);
 
         final String hwImplName = !useHw ? null
             : (hwImpl == PlaybackPrefs.VLC_HW_IMPL_MEDIACODEC_NDK ? "mediacodec_ndk"
@@ -785,21 +876,25 @@ public class VlcPlayerActivity extends FragmentActivity {
             media.addOption(":avcodec-skip-idct=nonref");
             media.addOption(":clock-jitter=0");
         }
-        media.addOption(":android-display-chroma=RV32");
+        if (!useHw) {
+            media.addOption(":android-display-chroma=RV32");
+        }
         if (deinterlace) {
             media.addOption(":deinterlace=1");
             media.addOption(":deinterlace-mode=yadif");
         } else {
             media.addOption(":deinterlace=0");
         }
-        if (legacySdk) {
-            media.setHWDecoderEnabled(true, false);
+        if (useHw) {
+            // Explicitly prioritize MediaCodec with Direct Rendering enabled!
+            // On unlisted legacy SoCs (like HiSilicon API 19), HWDecoderUtil returns UNKNOWN so
+            // setHWDecoderEnabled(true, false) disabled MediaCodec completely (:codec=all).
+            String codecSpec = forceHwOnly ? hwCodecList : (hwCodecList + ",all");
+            media.addOption(":codec=" + codecSpec);
+            media.addOption(":mediacodec-dr");
+            media.setHWDecoderEnabled(true, true);
         } else {
-            boolean forceHw = hwModeFinal == PlaybackPrefs.VLC_HW_PLUS;
-            media.setHWDecoderEnabled(useHw, forceHw);
-            if (forceHwOnly && useHw) {
-                media.addOption(":codec=" + hwCodecList);
-            }
+            media.setHWDecoderEnabled(false, false);
         }
     }
 
@@ -951,6 +1046,10 @@ public class VlcPlayerActivity extends FragmentActivity {
         abandonAudioFocus();
         if (released) return;
         released = true;
+        vlcPlaybackStarted = false;
+        if (glVideoView != null) {
+            glVideoView.setSurfaceListener(null);
+        }
 
         uiHandler.removeCallbacks(progressRunnable);
         uiHandler.removeCallbacks(hideControlsRunnable);

@@ -335,6 +335,33 @@ public class SettingsFragment extends Fragment {
             });
         }
 
+        // Deinterlace Video (ExoPlayer GPU Shader)
+        View exoDeintRow = v.findViewById(R.id.row_exo_deinterlace);
+        TextView exoDeintVal = v.findViewById(R.id.value_exo_deinterlace);
+        final int[] exoDeintCodes = new int[]{
+                PlaybackPrefs.EXO_DEINTERLACE_AUTO,
+                PlaybackPrefs.EXO_DEINTERLACE_ADAPTIVE,
+                PlaybackPrefs.EXO_DEINTERLACE_FULL,
+                PlaybackPrefs.EXO_DEINTERLACE_OFF
+        };
+        final String[] exoDeintLabels = new String[]{
+                "Otomatis (Adaptif di STB Legacy)",
+                "Aktif — Adaptif (Tajam)",
+                "Aktif — Penuh (Blend Maksimal)",
+                "Nonaktif"
+        };
+        updateValueFromArray(exoDeintVal, exoDeintLabels, indexOfInt(exoDeintCodes, PlaybackPrefs.getExoDeinterlaceMode(v.getContext())));
+        if (exoDeintRow != null) {
+            exoDeintRow.setOnClickListener(view -> {
+                int cur = indexOfInt(exoDeintCodes, PlaybackPrefs.getExoDeinterlaceMode(v.getContext()));
+                showSingleChoiceDialog(v.getContext(), "Deinterlace Video (ExoPlayer)", exoDeintLabels, cur, which -> {
+                    PlaybackPrefs.setExoDeinterlaceMode(v.getContext(), exoDeintCodes[which]);
+                    updateValueFromArray(exoDeintVal, exoDeintLabels, which);
+                    Toast.makeText(v.getContext(), "Deinterlace ExoPlayer: " + exoDeintLabels[which], Toast.LENGTH_SHORT).show();
+                });
+            });
+        }
+
         // Auto Exit Tanpa Interaksi (removed 1 Menit Tes debug option)
         View idleRow = v.findViewById(R.id.row_idle_timeout);
         TextView idleVal = v.findViewById(R.id.value_idle_timeout);

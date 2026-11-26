@@ -861,7 +861,7 @@
                                 android:clickable="true"
                                 android:nextFocusLeft="@+id/menu_player"
                                 android:nextFocusUp="@+id/row_vision_quality"
-                                android:nextFocusDown="@+id/row_idle_timeout">
+                                android:nextFocusDown="@+id/row_exo_deinterlace">
 
                                 <TextView
                                     android:layout_width="0dp"
@@ -885,7 +885,7 @@
                             </LinearLayout>
 
                             <LinearLayout
-                                android:id="@+id/row_idle_timeout"
+                                android:id="@+id/row_exo_deinterlace"
                                 android:layout_width="match_parent"
                                 android:layout_height="42dp"
                                 android:layout_marginTop="8dp"
@@ -899,6 +899,44 @@
                                 android:clickable="true"
                                 android:nextFocusLeft="@+id/menu_player"
                                 android:nextFocusUp="@+id/row_video_display"
+                                android:nextFocusDown="@+id/row_idle_timeout">
+
+                                <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:duplicateParentState="true"
+                                    android:text="Deinterlace Video (ExoPlayer)"
+                                    android:textColor="@color/settings_item_text"
+                                    android:textSize="14sp"
+                                    android:fontFamily="sans-serif-medium" />
+
+                                <TextView
+                                    android:id="@+id/value_exo_deinterlace"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:duplicateParentState="true"
+                                    android:text="Otomatis ›"
+                                    android:textColor="@color/settings_item_text"
+                                    android:alpha="0.85"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:id="@+id/row_idle_timeout"
+                                android:layout_width="match_parent"
+                                android:layout_height="42dp"
+                                android:layout_marginTop="8dp"
+                                android:background="@drawable/settings_action_bg"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingStart="16dp"
+                                android:paddingEnd="16dp"
+                                android:focusable="true"
+                                android:focusableInTouchMode="true"
+                                android:clickable="true"
+                                android:nextFocusLeft="@+id/menu_player"
+                                android:nextFocusUp="@+id/row_exo_deinterlace"
                                 android:nextFocusDown="@+id/row_idle_timeout">
 
                                 <TextView

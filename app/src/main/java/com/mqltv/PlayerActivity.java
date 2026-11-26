@@ -45,6 +45,9 @@ public class PlayerActivity extends FragmentActivity {
 
     private ExoPlayer player;
     private PlayerView playerView;
+    @Nullable private android.widget.FrameLayout glContainer;
+    @Nullable private DeinterlaceGlVideoView glVideoView;
+    private boolean usingGlDeinterlace = false;
     private ProgressBar loadingView;
     @Nullable private StreamLoadingHelper loadingHelper;
 
@@ -195,6 +198,7 @@ public class PlayerActivity extends FragmentActivity {
 
         setContentView(R.layout.activity_player);
 
+        glContainer = findViewById(R.id.exo_gl_container);
         playerView = findViewById(R.id.player_view);
         if (playerView != null) {
             // Keep last frame visible when reset (satellite TV / Kodi freeze-frame zapping)
@@ -443,7 +447,7 @@ public class PlayerActivity extends FragmentActivity {
         // Helps with correct audio routing & focus behavior on modern Android.
         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
         player.setHandleAudioBecomingNoisy(true);
-        playerView.setPlayer(player);
+        attachPlayerVideoOutput(meta);
         applyMedia3VideoDisplay();
 
         player.addListener(new Player.Listener() {
@@ -641,6 +645,10 @@ public class PlayerActivity extends FragmentActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (glVideoView != null && usingGlDeinterlace) {
+            glVideoView.onResume();
+            glVideoView.refreshDisplayMode();
+        }
         resetIdleTimer();
         if (!PlaybackAccessEnforcer.ensureAccessOrFinish(this, LoginActivity.DEST_LIVE_TV)) return;
         accessHandler.removeCallbacks(accessTick);
@@ -662,6 +670,9 @@ public class PlayerActivity extends FragmentActivity {
             pausedByLifecycle = true;
             player.pause();
         }
+        if (glVideoView != null && usingGlDeinterlace) {
+            glVideoView.onPause();
+        }
         super.onPause();
     }
 
@@ -674,13 +685,67 @@ public class PlayerActivity extends FragmentActivity {
         resetIdleTimer();
     }
 
+    private void attachPlayerVideoOutput(@Nullable ChannelPlaybackMeta meta) {
+        if (player == null) return;
+        boolean isWidevine = meta != null
+                && meta.requiresExoDrm()
+                && "dash-widevine".equalsIgnoreCase(meta.getJenis());
+        boolean wantGl = glContainer != null && PlaybackPrefs.shouldUseExoGpuDeinterlace(this, isWidevine);
+
+        if (wantGl) {
+            usingGlDeinterlace = true;
+            if (playerView != null) {
+                playerView.setPlayer(null);
+                playerView.setVisibility(View.GONE);
+            }
+            glContainer.setVisibility(View.VISIBLE);
+            if (glVideoView == null) {
+                DeinterlaceGlVideoView glView = new DeinterlaceGlVideoView(this);
+                glVideoView = glView;
+                glContainer.addView(glView, new android.widget.FrameLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+                glView.setSurfaceListener(surface -> {
+                    if (usingGlDeinterlace && player != null && surface != null && surface.isValid()) {
+                        player.setVideoSurface(surface);
+                    }
+                });
+            }
+            boolean adaptive = PlaybackPrefs.getExoDeinterlaceMode(this) == PlaybackPrefs.EXO_DEINTERLACE_ADAPTIVE;
+            glVideoView.setAdaptiveMode(adaptive);
+            android.view.Surface existing = glVideoView.getVideoSurface();
+            if (existing != null && existing.isValid()) {
+                player.setVideoSurface(existing);
+            }
+            android.util.Log.i("PlayerActivity", "ExoPlayer GPU Deinterlace ACTIVE (adaptive=" + adaptive + ")");
+        } else {
+            if (usingGlDeinterlace) {
+                try { player.clearVideoSurface(); } catch (Throwable ignored) {}
+            }
+            usingGlDeinterlace = false;
+            if (glContainer != null) {
+                glContainer.setVisibility(View.GONE);
+            }
+            if (playerView != null) {
+                playerView.setVisibility(View.VISIBLE);
+                playerView.setPlayer(player);
+            }
+        }
+    }
+
     private void applyMedia3VideoDisplay() {
-        if (playerView == null) return;
         VideoSize vs = player != null ? player.getVideoSize() : VideoSize.UNKNOWN;
         applyMedia3VideoDisplay(vs);
     }
 
     private void applyMedia3VideoDisplay(@NonNull VideoSize videoSize) {
+        if (usingGlDeinterlace && glVideoView != null) {
+            glVideoView.setVideoGeometry(
+                    videoSize.width,
+                    videoSize.height,
+                    videoSize.pixelWidthHeightRatio);
+            return;
+        }
         if (playerView == null) return;
         VideoDisplayHelper.applyToMedia3PlayerView(
                 playerView,
@@ -691,10 +756,11 @@ public class PlayerActivity extends FragmentActivity {
     }
 
     private void scheduleMedia3VideoDisplayRetry() {
-        if (playerView == null) return;
-        playerView.post(() -> applyMedia3VideoDisplay());
-        playerView.postDelayed(this::applyMedia3VideoDisplay, 150);
-        playerView.postDelayed(this::applyMedia3VideoDisplay, 500);
+        View anchor = (usingGlDeinterlace && glVideoView != null) ? glVideoView : playerView;
+        if (anchor == null) return;
+        anchor.post(this::applyMedia3VideoDisplay);
+        anchor.postDelayed(this::applyMedia3VideoDisplay, 150);
+        anchor.postDelayed(this::applyMedia3VideoDisplay, 500);
     }
 
     private static boolean isProbablyEmulator() {
@@ -853,6 +919,7 @@ public class PlayerActivity extends FragmentActivity {
 
         MediaSource mediaSource = VisionPlusPlayback.buildMedia3Source(PlayerActivity.this, Uri.parse(streamUrl), meta);
         if (player != null) {
+            attachPlayerVideoOutput(meta);
             player.setMediaSource(mediaSource);
             player.prepare();
             player.play();
@@ -869,6 +936,9 @@ public class PlayerActivity extends FragmentActivity {
             activeZapCall = null;
         }
         if (player != null) {
+            if (usingGlDeinterlace) {
+                try { player.clearVideoSurface(); } catch (Throwable ignored) {}
+            }
             if (playerView != null) {
                 playerView.setPlayer(null);
             }
@@ -895,6 +965,11 @@ public class PlayerActivity extends FragmentActivity {
 
     @Override
     protected void onDestroy() {
+        if (glVideoView != null) {
+            glVideoView.setSurfaceListener(null);
+            glVideoView.releaseSurfaceResources();
+            glVideoView = null;
+        }
         if (channelOverlay != null) {
             channelOverlay.destroy();
             channelOverlay = null;

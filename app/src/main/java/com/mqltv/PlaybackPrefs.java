@@ -37,6 +37,11 @@ public final class PlaybackPrefs {
     public static final String PREF_VISION_VIDEO_QUALITY = "pref_vision_video_quality";
     public static final String PREF_VLC_NETWORK_CACHING = "pref_vlc_network_caching"; // in ms: 1500/3000/5000/10000
     public static final String PREF_VLC_DEINTERLACE = "pref_vlc_deinterlace";
+    public static final String PREF_EXO_DEINTERLACE = "pref_exo_deinterlace";
+    public static final int EXO_DEINTERLACE_AUTO = 0;
+    public static final int EXO_DEINTERLACE_ADAPTIVE = 1;
+    public static final int EXO_DEINTERLACE_FULL = 2;
+    public static final int EXO_DEINTERLACE_OFF = 3;
     public static final String PREF_VLC_HW_IMPL = "pref_vlc_hw_impl"; // 0=auto, 1=mediacodec, 2=mediacodec_ndk
     public static final String PREF_VLC_HW_FORCE_ONLY = "pref_vlc_hw_force_only";
 
@@ -136,6 +141,25 @@ public final class PlaybackPrefs {
 
     public static void setVlcDeinterlaceEnabled(Context context, boolean enabled) {
         sp(context).edit().putBoolean(PREF_VLC_DEINTERLACE, enabled).apply();
+    }
+
+    public static int getExoDeinterlaceMode(Context context) {
+        return sp(context).getInt(PREF_EXO_DEINTERLACE, EXO_DEINTERLACE_AUTO);
+    }
+
+    public static void setExoDeinterlaceMode(Context context, int mode) {
+        sp(context).edit().putInt(PREF_EXO_DEINTERLACE, mode).apply();
+    }
+
+    public static boolean shouldUseExoGpuDeinterlace(Context context, boolean isWidevineDrm) {
+        if (isWidevineDrm) return false;
+        int mode = getExoDeinterlaceMode(context);
+        if (mode == EXO_DEINTERLACE_OFF) return false;
+        if (mode == EXO_DEINTERLACE_ADAPTIVE || mode == EXO_DEINTERLACE_FULL) return true;
+        // AUTO: enable on Android 4.4 and below or known legacy STBs whose MediaCodec OMX disables DEI
+        return android.os.Build.VERSION.SDK_INT <= 19
+                || DeviceQuirks.isHuaweiEc6108v9()
+                || DeviceQuirks.isZteB760H();
     }
 
     public static final int VLC_HW_IMPL_AUTO = 0;

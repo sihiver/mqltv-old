@@ -15,8 +15,6 @@ import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 
-import org.json.JSONObject;
-
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -24,9 +22,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import okhttp3.Call;
-import okhttp3.Request;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
 
 public final class PlayerIntents {
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
@@ -63,83 +58,53 @@ public final class PlayerIntents {
         }
 
         EXECUTOR.execute(() -> {
-            try {
-                String baseUrl = AuthPrefs.getBaseUrl(context);
-                String token = AuthPrefs.getAccessToken(context);
-                String url = baseUrl + "/api/channels/" + channel.getId() + "/stream";
-                Request req = new Request.Builder()
-                        .url(url)
-                        .header("User-Agent", "MQLTV/1.0")
-                        .header("Authorization", "Bearer " + token)
-                        .build();
-
-                Call call = NetworkClient.getClient().newCall(req);
-                activeLaunchCall = call;
-                try (Response resp = call.execute()) {
-                    ResponseBody body = resp.body();
-                    if (!resp.isSuccessful()) {
-                        int code = resp.code();
-                        String errorMsg = "Gagal memuat stream (HTTP " + code + ")";
-                        if (body != null) {
-                            try {
-                                JSONObject errObj = new JSONObject(body.string());
-                                String parsedErr = errObj.optString("error", "");
-                                if (!parsedErr.isEmpty()) errorMsg = parsedErr;
-                            } catch (Exception ignored) { }
-                        }
-                        
-                        final String finalErrorMsg = errorMsg;
-                        if ((code == 401 || code == 403) && finalErrorMsg.toLowerCase().contains("subscription tidak aktif")) {
-                            MAIN_HANDLER.post(() -> SubscriptionGuard.showExpired(context));
-                        } else {
-                            MAIN_HANDLER.post(() -> Toast.makeText(context, finalErrorMsg, Toast.LENGTH_LONG).show());
-                        }
-                        return;
-                    }
-                    if (body == null) return;
-                    
-                    JSONObject json = new JSONObject(body.string());
-                    String streamUrl = json.optString("streamUrl", "");
-                    if (streamUrl.isEmpty()) {
-                        MAIN_HANDLER.post(() -> Toast.makeText(context, "Stream tidak tersedia", Toast.LENGTH_SHORT).show());
-                        return;
-                    }
-
-                    // Map MQLTV2 response to old ChannelPlaybackMeta format
-                    JSONObject fakeMeta = new JSONObject();
-                    fakeMeta.put("drm_type", json.isNull("drmType") ? "" : json.optString("drmType", ""));
-                    fakeMeta.put("drm_key", json.isNull("drmKey") ? "" : json.optString("drmKey", ""));
-                    fakeMeta.put("user_agent", json.isNull("userAgent") ? "" : json.optString("userAgent", ""));
-                    fakeMeta.put("referer", json.isNull("referer") ? "" : json.optString("referer", ""));
-                    
-                    ChannelPlaybackMeta meta = ChannelPlaybackMeta.fromVisionPlusObject(fakeMeta);
-                    StreamInfoCache.put(channel.getId(), streamUrl, meta);
-
-                    if (DrmCapabilities.isDashClearKeyUnsupportedOnThisDevice(meta, streamUrl)) {
-                        MAIN_HANDLER.post(() -> Toast.makeText(context, DrmCapabilities.getDashClearKeyUnsupportedMessage(), Toast.LENGTH_LONG).show());
-                        return;
-                    }
-
-                    MAIN_HANDLER.post(() -> dispatchPlayIntent(context, channel, streamUrl, meta, onLaunched));
+            Call call = ChannelStreamResolver.newStreamCall(context, channel.getId());
+            activeLaunchCall = call;
+            ChannelStreamResolver.Result result = ChannelStreamResolver.executeStreamCall(channel.getId(), call);
+            if (result.canceled) return;
+            if (!result.success) {
+                if (result.subscriptionExpired) {
+                    MAIN_HANDLER.post(() -> SubscriptionGuard.showExpired(context));
+                } else {
+                    MAIN_HANDLER.post(() -> Toast.makeText(context, result.errorMessage, Toast.LENGTH_LONG).show());
                 }
-            } catch (Exception e) {
-                if (activeLaunchCall != null && activeLaunchCall.isCanceled()) return;
-                MAIN_HANDLER.post(() -> Toast.makeText(context, "Error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                return;
             }
+
+            if (DrmCapabilities.isDashClearKeyUnsupportedOnThisDevice(result.meta, result.streamUrl)) {
+                MAIN_HANDLER.post(() -> Toast.makeText(context, DrmCapabilities.getDashClearKeyUnsupportedMessage(), Toast.LENGTH_LONG).show());
+                return;
+            }
+
+            MAIN_HANDLER.post(() -> dispatchPlayIntent(context, channel, result.streamUrl, result.meta, onLaunched));
         });
+    }
+
+    public static boolean isRadioChannel(@Nullable Channel channel) {
+        return channel != null
+                && channel.getGroupTitle() != null
+                && channel.getGroupTitle().toLowerCase(java.util.Locale.US).contains("radio");
+    }
+
+    public static Intent createRadioPlayIntent(Context context, Channel channel, String streamUrl,
+                                               @Nullable ChannelPlaybackMeta meta) {
+        Intent intent = new Intent(context, RadioPlayerActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        if (channel != null) {
+            intent.putExtra(Constants.EXTRA_CHANNEL_ID, channel.getId());
+            intent.putExtra(Constants.EXTRA_TITLE, channel.getTitle());
+            intent.putExtra(Constants.EXTRA_LOGO, channel.getLogoUrl());
+        }
+        intent.putExtra(Constants.EXTRA_URL, streamUrl);
+        ChannelPlaybackMeta.putOrClearInIntent(intent, meta);
+        return intent;
     }
 
     private static void dispatchPlayIntent(Context context, Channel channel, String streamUrl,
                                            @Nullable ChannelPlaybackMeta meta, @Nullable Runnable onLaunched) {
         Intent intent;
-        if (channel.getGroupTitle() != null && channel.getGroupTitle().toLowerCase().contains("radio")) {
-            intent = new Intent(context, RadioPlayerActivity.class);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
-            intent.putExtra(Constants.EXTRA_CHANNEL_ID, channel.getId());
-            intent.putExtra(Constants.EXTRA_TITLE, channel.getTitle());
-            intent.putExtra(Constants.EXTRA_URL, streamUrl);
-            intent.putExtra(Constants.EXTRA_LOGO, channel.getLogoUrl());
-            if (meta != null) meta.putInIntent(intent);
+        if (isRadioChannel(channel)) {
+            intent = createRadioPlayIntent(context, channel, streamUrl, meta);
         } else {
             intent = createPreferredPlayIntent(context, channel.getId(), channel.getTitle(), streamUrl, meta);
         }

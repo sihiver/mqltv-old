@@ -260,6 +260,14 @@ public class MainActivity extends FragmentActivity {
                 return true;
             }
         }
+        if ((keyCode == android.view.KeyEvent.KEYCODE_MENU || keyCode == android.view.KeyEvent.KEYCODE_PROG_GREEN)
+                && (currentDestination == NavDestination.LIVE_TV || currentDestination == NavDestination.SHOWS)) {
+            androidx.fragment.app.Fragment f = getSupportFragmentManager().findFragmentById(R.id.content_container);
+            if (f instanceof LiveTvFragment) {
+                ((LiveTvFragment) f).triggerManualRefresh();
+                return true;
+            }
+        }
         return super.onKeyDown(keyCode, event);
     }
 

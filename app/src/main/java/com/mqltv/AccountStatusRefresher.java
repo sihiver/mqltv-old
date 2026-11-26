@@ -92,8 +92,19 @@ public final class AccountStatusRefresher {
                         packagesRaw = sb.toString();
                     }
 
+                    String oldPlan = AuthPrefs.getPlan(app);
+                    String oldPackages = AuthPrefs.getPackagesRaw(app);
+                    String oldExpiresAt = AuthPrefs.getExpiresAt(app);
+
                     AuthPrefs.updateAccountStatus(app, displayName, plan, packagesRaw, expiresAt);
                     AuthPrefs.setLastStatusRefreshMs(app, System.currentTimeMillis());
+
+                    boolean entitlementChanged = !oldPlan.equals(plan.trim())
+                            || !oldPackages.equals(packagesRaw.trim())
+                            || !oldExpiresAt.equals(expiresAt.trim());
+                    if (entitlementChanged) {
+                        PlaylistRepository.forceRefreshAsync(app, null);
+                    }
                 }
             } catch (IOException ignored) {
             } catch (Throwable ignored) {

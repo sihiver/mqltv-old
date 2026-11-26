@@ -136,6 +136,9 @@ public class LauncherFragment extends Fragment implements LauncherCardAdapter.Li
     private View launcherHero;
     private View launcherHeader;
     private LauncherWallpaper.WallpaperListener wallpaperListener;
+    private PlaylistRepository.Listener playlistListener;
+    private int emptyCountsRetryAttempt = 0;
+    @Nullable private Runnable emptyCountsRetryRunnable;
 
     private final Runnable headerTicker = new Runnable() {
         @Override
@@ -486,6 +489,13 @@ public class LauncherFragment extends Fragment implements LauncherCardAdapter.Li
                 latestLiveSubtitle != null ? latestLiveSubtitle + " TV Lokal & Internasional" : "+5000 Saluran TV Lokal & Internasional",
                 0xFF8B5CF6);
 
+        playlistListener = updatedChannels -> {
+            if (!isAdded() || getContext() == null) return;
+            Context ctx = getContext().getApplicationContext();
+            executeBackground(() -> applyChannelsToHomeUi(ctx, updatedChannels, false));
+        };
+        PlaylistRepository.addListener(playlistListener);
+
         return v;
     }
 
@@ -510,13 +520,13 @@ public class LauncherFragment extends Fragment implements LauncherCardAdapter.Li
     public void refreshAfterAuthChange() {
         lastSelectedCardPosition = APPS_ROW_POSITION;
         lastSelectedAppIndex = 0;
+        emptyCountsRetryAttempt = 0;
         if (getContext() != null) {
             Context appContext = getContext().getApplicationContext();
             applyWallpaperDim(appContext);
             updateProfileIcon(appContext);
-            loadCounts(appContext);
+            syncHomePlaylistData(appContext);
             loadLauncherApps(appContext);
-            loadRecentLive(appContext);
             lockFocusForRestoration(APPS_ROW_POSITION);
             requestFocusToApp(0);
         }
@@ -531,11 +541,8 @@ public class LauncherFragment extends Fragment implements LauncherCardAdapter.Li
             applyWallpaperDim(appContext);
             updateProfileIcon(appContext);
             LauncherWallpaper.checkBingUpdateInBackground(appContext);
-            if (AuthPrefs.isLoggedIn(appContext)) {
-                loadCounts(appContext);
-            }
+            syncHomePlaylistData(appContext);
             loadLauncherApps(appContext);
-            loadRecentLive(appContext);
 
             updateHeaderTime();
             updateNetworkIcon(appContext);
@@ -773,7 +780,26 @@ public class LauncherFragment extends Fragment implements LauncherCardAdapter.Li
         addQuickSettingRow(rows, popup, anchor, R.drawable.ic_apps, "Aplikasi", false, "Kelola",
                 () -> startSystemSettingsIntent(appContext, android.provider.Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS));
 
-        // 5. Setelan Antarmuka (MQLTV)
+        // 5. Muat Ulang Saluran (jika sudah login)
+        if (AuthPrefs.isLoggedIn(appContext)) {
+            addQuickSettingRow(rows, popup, anchor, R.drawable.ic_refresh, "Muat Ulang Saluran", false, "Sinkron", () -> {
+                Toast.makeText(appContext, "Memperbarui daftar saluran...", Toast.LENGTH_SHORT).show();
+                AccountStatusRefresher.refresh(appContext, () -> updateProfileIcon(appContext));
+                PlaylistRepository.forceRefreshAsync(appContext, (success, channels, errorMessage) -> {
+                    if (success) {
+                        Toast.makeText(appContext,
+                                "Daftar saluran diperbarui (" + channels.size() + " saluran)",
+                                Toast.LENGTH_SHORT).show();
+                    } else {
+                        String msg = (errorMessage != null && !errorMessage.isEmpty())
+                                ? errorMessage : "Gagal memperbarui saluran";
+                        Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show();
+                    }
+                });
+            });
+        }
+
+        // 6. Setelan Antarmuka (MQLTV)
         addQuickSettingRow(rows, popup, anchor, R.drawable.ic_home_settings, "Setelan Antarmuka", false, "MQLTV", () -> {
             if (getActivity() instanceof MainActivity) {
                 ((MainActivity) getActivity()).openSettings();
@@ -1073,46 +1099,92 @@ public class LauncherFragment extends Fragment implements LauncherCardAdapter.Li
         }
     }
 
-    private void loadCounts(Context appContext) {
-        if (appContext == null || !AuthPrefs.isLoggedIn(appContext)) return;
+    private void syncHomePlaylistData(Context appContext) {
+        if (appContext == null) return;
+        if (!AuthPrefs.isLoggedIn(appContext)) {
+            if (recentTitle != null) recentTitle.setVisibility(View.GONE);
+            if (recentList != null) recentList.setVisibility(View.GONE);
+            return;
+        }
         executeBackground(() -> {
             if (!AuthPrefs.isLoggedIn(appContext)) return;
-            List<Channel> channels = new PlaylistRepository().loadForUser(appContext);
-            RecentChannelsStore.pruneAgainstPlaylist(appContext, channels);
-            
-            int liveCount = 0;
-            int radioCount = 0;
-            
-            for (Channel c : channels) {
-                if (c == null) continue;
-                String g = c.getGroupTitle();
-                if (g != null && g.toLowerCase().contains("radio")) {
-                    radioCount++;
-                } else {
-                    liveCount++;
-                }
+            List<Channel> instant = PlaylistRepository.getCachedInstant(appContext);
+            if (!instant.isEmpty()) {
+                applyChannelsToHomeUi(appContext, instant, false);
+                PlaylistRepository.revalidateIfStaleAsync(appContext);
+            } else {
+                List<Channel> loaded = new PlaylistRepository().loadForUser(appContext);
+                applyChannelsToHomeUi(appContext, loaded, true);
             }
-            
-            final int finalLiveCount = liveCount;
+        });
+    }
+
+    private void applyChannelsToHomeUi(Context appContext, @Nullable List<Channel> rawChannels, boolean allowEmptyRetry) {
+        List<Channel> channels = rawChannels != null ? rawChannels : new ArrayList<>();
+        int liveCount = 0;
+        for (Channel c : channels) {
+            if (c == null) continue;
+            String g = c.getGroupTitle();
+            if (g == null || !g.toLowerCase(Locale.US).contains("radio")) {
+                liveCount++;
+            }
+        }
+
+        final int finalLiveCount = liveCount;
+        if (finalLiveCount > 0) {
             latestLiveSubtitle = "+" + finalLiveCount + " Saluran";
             sCachedLiveSubtitle = latestLiveSubtitle;
+        }
 
-            mainHandler.post(() -> {
-                if (!isAdded() || getContext() == null) return;
+        final boolean showRecentPref = LauncherPrefs.isShowRecentChannels(appContext);
+        final List<Channel> recent = showRecentPref
+                ? RecentChannelsStore.loadSyncedWithPlaylist(appContext, channels)
+                : new ArrayList<>();
 
-                if (appsList != null && appsList.hasFocus() && lastSelectedAppIndex == 0) {
-                    updateHero("MQLTV · LIVE ENTERTAINMENT", "MQL TV", "+" + finalLiveCount + " Saluran TV Tersedia", 0xFF8B5CF6);
-                }
+        mainHandler.post(() -> {
+            if (!isAdded() || getContext() == null) return;
 
-                // If channel count is 0 (load failed or network delayed), schedule auto-retry in 4 seconds
-                if (finalLiveCount == 0) {
-                    mainHandler.postDelayed(() -> {
-                        if (isAdded() && getContext() != null) {
-                            loadCounts(appContext);
+            if (finalLiveCount > 0 && appsList != null && appsList.hasFocus() && lastSelectedAppIndex == 0) {
+                updateHero("MQLTV · LIVE ENTERTAINMENT", "MQL TV", "+" + finalLiveCount + " Saluran TV Tersedia", 0xFF8B5CF6);
+            }
+
+            if (recentAdapter != null) {
+                if (!showRecentPref) {
+                    if (recentTitle != null) recentTitle.setVisibility(View.GONE);
+                    if (recentList != null) recentList.setVisibility(View.GONE);
+                } else {
+                    boolean has = recent != null && !recent.isEmpty();
+                    if (recentTitle != null) recentTitle.setVisibility(has ? View.VISIBLE : View.GONE);
+                    if (recentList != null) recentList.setVisibility(has ? View.VISIBLE : View.GONE);
+                    recentAdapter.submit(has ? recent : new ArrayList<>());
+                    if (has && lastSelectedCardPosition == RECENT_ROW_POSITION) {
+                        if (recentList != null && !recentList.hasFocus() && (getView() == null || getView().findFocus() == null || getView().findFocus().getParent() == recentList)) {
+                            requestFocusToRecent(lastSelectedRecentUrl, lastSelectedRecentIndex);
                         }
-                    }, 4000);
+                    }
                 }
-            });
+            }
+
+            if (channels.isEmpty() && allowEmptyRetry && emptyCountsRetryAttempt < 3
+                    && !PlaylistRepository.isFresh(appContext)) {
+                emptyCountsRetryAttempt++;
+                long delayMs = emptyCountsRetryAttempt == 1 ? 4000L : (emptyCountsRetryAttempt == 2 ? 8000L : 15000L);
+                if (emptyCountsRetryRunnable != null) {
+                    mainHandler.removeCallbacks(emptyCountsRetryRunnable);
+                }
+                emptyCountsRetryRunnable = () -> {
+                    if (isAdded() && getContext() != null) {
+                        syncHomePlaylistData(appContext);
+                    }
+                };
+                mainHandler.postDelayed(emptyCountsRetryRunnable, delayMs);
+            } else if (!channels.isEmpty()) {
+                emptyCountsRetryAttempt = 0;
+                if (emptyCountsRetryRunnable != null) {
+                    mainHandler.removeCallbacks(emptyCountsRetryRunnable);
+                    emptyCountsRetryRunnable = null;
+                }
+            }
         });
     }
 
@@ -1281,6 +1353,10 @@ public class LauncherFragment extends Fragment implements LauncherCardAdapter.Li
     public void onDestroyView() {
         super.onDestroyView();
         mainHandler.removeCallbacksAndMessages(null);
+        if (playlistListener != null) {
+            PlaylistRepository.removeListener(playlistListener);
+            playlistListener = null;
+        }
         if (wallpaperListener != null) {
             LauncherWallpaper.removeListener(wallpaperListener);
             wallpaperListener = null;
@@ -1353,36 +1429,7 @@ public class LauncherFragment extends Fragment implements LauncherCardAdapter.Li
     }
 
     private void loadRecentLive(Context appContext) {
-        if (recentAdapter == null) return;
-        if (!LauncherPrefs.isShowRecentChannels(appContext)) {
-            if (recentTitle != null) recentTitle.setVisibility(View.GONE);
-            if (recentList != null) recentList.setVisibility(View.GONE);
-            return;
-        }
-
-        executeBackground(() -> {
-            PlaylistRepository repo = new PlaylistRepository();
-            List<Channel> playlist = repo.loadForUser(appContext);
-            List<Channel> recent = RecentChannelsStore.loadSyncedWithPlaylist(appContext, playlist);
-            mainHandler.post(() -> {
-                if (!isAdded() || getContext() == null) return;
-                boolean has = recent != null && !recent.isEmpty();
-                if (recentTitle != null) recentTitle.setVisibility(has ? View.VISIBLE : View.GONE);
-                if (recentList != null) recentList.setVisibility(has ? View.VISIBLE : View.GONE);
-                if (has) {
-                    recentAdapter.submit(recent);
-                } else {
-                    recentAdapter.submit(new ArrayList<>());
-                }
-
-                // If we are returning to the Recent row, re-apply focus after data refresh.
-                if (has && lastSelectedCardPosition == RECENT_ROW_POSITION) {
-                    if (recentList != null && !recentList.hasFocus() && (getView() == null || getView().findFocus() == null || getView().findFocus().getParent() == recentList)) {
-                        requestFocusToRecent(lastSelectedRecentUrl, lastSelectedRecentIndex);
-                    }
-                }
-            });
-        });
+        syncHomePlaylistData(appContext);
     }
 
     private void showAppLibrary(Context appContext) {

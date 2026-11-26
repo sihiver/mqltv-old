@@ -33,6 +33,23 @@ public class HomeFragment extends Fragment {
     private TextView errorText;
 
     private volatile List<Channel> lastChannels;
+    private int emptyRetryCount = 0;
+    private final PlaylistRepository.Listener playlistListener = updated -> {
+        if (!isAdded() || getContext() == null) return;
+        final Context appContext = getContext().getApplicationContext();
+        executor.execute(() -> {
+            lastChannels = updated;
+            final List<HomeSection> sections = buildSections(appContext, updated);
+            mainHandler.post(() -> {
+                if (adapter == null) return;
+                setLoading(false);
+                if (!sections.isEmpty() && errorText != null) {
+                    errorText.setVisibility(View.GONE);
+                }
+                adapter.submit(sections);
+            });
+        });
+    };
 
     @Nullable
     @Override
@@ -48,6 +65,7 @@ public class HomeFragment extends Fragment {
         adapter = new HomeSectionAdapter();
         list.setAdapter(adapter);
 
+        PlaylistRepository.addListener(playlistListener);
         load(appContext);
         return v;
     }
@@ -56,7 +74,12 @@ public class HomeFragment extends Fragment {
     private void load(Context appContext) {
         setLoading(true);
         executor.execute(() -> {
-            List<Channel> channels = new PlaylistRepository().loadForUser(appContext);
+            List<Channel> channels = PlaylistRepository.getCachedInstant(appContext);
+            if (!channels.isEmpty()) {
+                PlaylistRepository.revalidateIfStaleAsync(appContext);
+            } else {
+                channels = new PlaylistRepository().loadForUser(appContext);
+            }
             RecentChannelsStore.pruneAgainstPlaylist(appContext, channels);
 
             lastChannels = channels;
@@ -66,16 +89,23 @@ public class HomeFragment extends Fragment {
                 if (adapter == null) return;
                 setLoading(false);
                 if (sections.isEmpty()) {
-                    if (errorText != null) {
-                        errorText.setText("Playlist kosong — memuat ulang otomatis...");
+                    if (emptyRetryCount < 3 && !PlaylistRepository.isFresh(appContext)) {
+                        emptyRetryCount++;
+                        if (errorText != null) {
+                            errorText.setText("Playlist kosong — memuat ulang otomatis...");
+                            errorText.setVisibility(View.VISIBLE);
+                        }
+                        mainHandler.postDelayed(() -> {
+                            if (isAdded() && (lastChannels == null || lastChannels.isEmpty())) {
+                                load(appContext);
+                            }
+                        }, emptyRetryCount * 4000L);
+                    } else if (errorText != null) {
+                        errorText.setText("Tidak ada saluran tersedia.");
                         errorText.setVisibility(View.VISIBLE);
                     }
-                    mainHandler.postDelayed(() -> {
-                        if (isAdded() && (lastChannels == null || lastChannels.isEmpty())) {
-                            load(appContext);
-                        }
-                    }, 4000);
                 } else {
+                    emptyRetryCount = 0;
                     if (errorText != null) errorText.setVisibility(View.GONE);
                 }
                 adapter.submit(sections);
@@ -127,6 +157,8 @@ public class HomeFragment extends Fragment {
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        PlaylistRepository.removeListener(playlistListener);
+        mainHandler.removeCallbacksAndMessages(null);
         adapter = null;
         progress = null;
         errorText = null;
@@ -136,9 +168,10 @@ public class HomeFragment extends Fragment {
     public void onResume() {
         super.onResume();
         if (adapter == null) return;
+        Context appContext = requireContext().getApplicationContext();
+        PlaylistRepository.revalidateIfStaleAsync(appContext);
         List<Channel> snapshot = lastChannels;
         if (snapshot == null || snapshot.isEmpty()) return;
-        Context appContext = requireContext().getApplicationContext();
         adapter.submit(buildSections(appContext, snapshot));
     }
 

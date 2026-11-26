@@ -53,6 +53,7 @@ public class SettingsFragment extends Fragment {
     private View wallpaperDimOverlay;
     private TextView statusDefaultLauncher;
     private TextView valueCacheSize;
+    private TextView valuePlaylistStatus;
 
     @Nullable
     @Override
@@ -66,6 +67,7 @@ public class SettingsFragment extends Fragment {
         wallpaperStatus = v.findViewById(R.id.wallpaper_status);
         statusDefaultLauncher = v.findViewById(R.id.status_default_launcher);
         valueCacheSize = v.findViewById(R.id.value_cache_size);
+        valuePlaylistStatus = v.findViewById(R.id.value_playlist_status);
 
         setupCategoryTabs(v);
         setupHomeTab(v, appContext);
@@ -484,6 +486,40 @@ public class SettingsFragment extends Fragment {
             tvDevice.setText("Perangkat: " + model.trim() + " · Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ") · " + abi);
         }
 
+        // Refresh Playlist
+        View btnRefreshPlaylist = v.findViewById(R.id.btn_refresh_playlist);
+        if (btnRefreshPlaylist != null) {
+            btnRefreshPlaylist.setOnClickListener(view -> {
+                if (!AuthPrefs.isLoggedIn(appContext)) {
+                    Toast.makeText(v.getContext(), "Silakan login terlebih dahulu", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (valuePlaylistStatus != null) {
+                    valuePlaylistStatus.setText("Memuat... ›");
+                }
+                AccountStatusRefresher.refresh(appContext, null);
+                PlaylistRepository.forceRefreshAsync(appContext, (success, channels, errorMessage) -> {
+                    if (!isAdded()) return;
+                    refreshCacheSizeAsync(appContext);
+                    if (success) {
+                        if (valuePlaylistStatus != null) {
+                            valuePlaylistStatus.setText(channels.size() + " saluran ›");
+                        }
+                        Toast.makeText(getContext(),
+                                "Daftar saluran diperbarui (" + channels.size() + " saluran)",
+                                Toast.LENGTH_SHORT).show();
+                    } else {
+                        if (valuePlaylistStatus != null) {
+                            valuePlaylistStatus.setText("Coba lagi ›");
+                        }
+                        String msg = (errorMessage != null && !errorMessage.isEmpty())
+                                ? errorMessage : "Gagal memperbarui saluran";
+                        Toast.makeText(getContext(), msg, Toast.LENGTH_LONG).show();
+                    }
+                });
+            });
+        }
+
         // Clear Cache
         View btnClearCache = v.findViewById(R.id.btn_clear_cache);
         if (btnClearCache != null) {
@@ -653,7 +689,9 @@ public class SettingsFragment extends Fragment {
     private void refreshCacheSizeAsync(Context appContext) {
         if (valueCacheSize == null || appContext == null) return;
         executor.execute(() -> {
-            long bytes = dirSize(appContext.getCacheDir()) + dirSize(appContext.getExternalCacheDir());
+            long bytes = dirSize(appContext.getCacheDir())
+                    + dirSize(appContext.getExternalCacheDir())
+                    + PlaylistRepository.getDiskCacheSizeBytes(appContext);
             String formatted = formatSize(bytes);
             mainHandler.post(() -> {
                 if (valueCacheSize != null) {
@@ -665,17 +703,28 @@ public class SettingsFragment extends Fragment {
 
     private void clearAppCacheAsync(Context appContext) {
         executor.execute(() -> {
-            long before = dirSize(appContext.getCacheDir()) + dirSize(appContext.getExternalCacheDir());
+            long before = dirSize(appContext.getCacheDir())
+                    + dirSize(appContext.getExternalCacheDir())
+                    + PlaylistRepository.getDiskCacheSizeBytes(appContext);
             deleteDirContents(appContext.getCacheDir());
             deleteDirContents(appContext.getExternalCacheDir());
-            long after = dirSize(appContext.getCacheDir()) + dirSize(appContext.getExternalCacheDir());
+            PlaylistRepository.invalidateAll(appContext, true);
+            long after = dirSize(appContext.getCacheDir())
+                    + dirSize(appContext.getExternalCacheDir())
+                    + PlaylistRepository.getDiskCacheSizeBytes(appContext);
             long freed = Math.max(0L, before - after);
             mainHandler.post(() -> {
                 if (!isAdded()) return;
                 if (valueCacheSize != null) {
                     valueCacheSize.setText(formatSize(after) + " ›");
                 }
-                Toast.makeText(getContext(), "Cache dibersihkan (" + formatSize(freed) + ")", Toast.LENGTH_SHORT).show();
+                if (valuePlaylistStatus != null) {
+                    valuePlaylistStatus.setText("Sinkronkan ›");
+                }
+                Toast.makeText(getContext(), "Cache & playlist lokal dibersihkan (" + formatSize(freed) + ")", Toast.LENGTH_SHORT).show();
+                if (AuthPrefs.isLoggedIn(appContext)) {
+                    PlaylistRepository.warmUpAsync(appContext);
+                }
             });
         });
     }
@@ -929,5 +978,6 @@ public class SettingsFragment extends Fragment {
         wallpaperStatus = null;
         statusDefaultLauncher = null;
         valueCacheSize = null;
+        valuePlaylistStatus = null;
     }
 }

@@ -93,8 +93,8 @@ public final class VisionPlusPlayback {
                 .setUri(uri)
                 .setLiveConfiguration(
                         new MediaItem.LiveConfiguration.Builder()
-                                .setTargetOffsetMs(4_000)
-                                .setMinOffsetMs(1_500)
+                                .setTargetOffsetMs(5_000)
+                                .setMinOffsetMs(2_000)
                                 .setMaxOffsetMs(15_000)
                                 .setMaxPlaybackSpeed(1.02f)
                                 .setMinPlaybackSpeed(0.98f)

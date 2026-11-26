@@ -284,7 +284,21 @@ public class LoginActivity extends FragmentActivity {
                         throw new RuntimeException("Response login tidak valid (token kosong)");
                     }
 
-                    AuthPrefs.setLogin(getApplicationContext(), username, password, displayName, token, refreshToken, plan, packagesRaw, expiresAt);
+                    android.content.Context appCtx = getApplicationContext();
+                    String prevUser = AuthPrefs.getUsername(appCtx);
+                    boolean switchedAccount = prevUser != null && !prevUser.trim().isEmpty()
+                            && !prevUser.trim().equalsIgnoreCase(username);
+                    PlaylistRepository.invalidateAll(appCtx, true);
+                    if (switchedAccount) {
+                        RecentChannelsStore.clear(appCtx);
+                        try {
+                            appCtx.getSharedPreferences(LiveTvFragment.PREFS_LIVETV_SYNC, MODE_PRIVATE)
+                                    .edit().clear().apply();
+                        } catch (Exception ignored) {}
+                    }
+
+                    AuthPrefs.setLogin(appCtx, username, password, displayName, token, refreshToken, plan, packagesRaw, expiresAt);
+                    PlaylistRepository.warmUpAsync(appCtx);
                 }
 
                 mainHandler.post(() -> {

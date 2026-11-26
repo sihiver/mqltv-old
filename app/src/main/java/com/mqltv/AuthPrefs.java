@@ -150,8 +150,12 @@ public final class AuthPrefs {
 
     public static void clear(Context context) {
         if (context != null) {
+            Context appCtx = context.getApplicationContext();
+            PlaylistRepository.invalidateAll(appCtx, true);
+            RecentChannelsStore.clear(appCtx);
             try {
-                new java.io.File(context.getApplicationContext().getFilesDir(), "channels_cache.json").delete();
+                appCtx.getSharedPreferences(LiveTvFragment.PREFS_LIVETV_SYNC, Context.MODE_PRIVATE)
+                        .edit().clear().apply();
             } catch (Exception ignored) {}
         }
         sp(context).edit()

@@ -71,15 +71,24 @@ public final class RecentChannelsStore {
             return recent;
         }
         List<Channel> filtered = filterByPlaylist(recent, playlist);
-        if (filtered.size() != recent.size()) {
+        if (hasChanges(recent, filtered)) {
             saveAll(context, filtered);
         }
         return filtered;
     }
 
-    /** Drops recent entries that are no longer in the playlist and persists the result. */
+    /** Drops recent entries that are no longer in the playlist and persists fresh metadata. */
     public static void pruneAgainstPlaylist(Context context, @Nullable List<Channel> playlist) {
         loadSyncedWithPlaylist(context, playlist);
+    }
+
+    public static void clear(Context context) {
+        if (context == null) return;
+        context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY)
+                .apply();
     }
 
     public static List<Channel> filterByPlaylist(List<Channel> recent, List<Channel> playlist) {
@@ -87,15 +96,32 @@ public final class RecentChannelsStore {
         if (recent == null || recent.isEmpty()) return out;
         if (playlist == null || playlist.isEmpty()) return out;
 
-        Set<String> playlistKeys = buildPlaylistKeys(playlist);
+        java.util.Map<String, Channel> playlistMap = buildPlaylistMap(playlist);
         for (Channel c : recent) {
             if (c == null) continue;
             String key = channelIdentityKey(c);
-            if (key != null && playlistKeys.contains(key)) {
-                out.add(c);
+            if (key != null) {
+                Channel fresh = playlistMap.get(key);
+                if (fresh != null) {
+                    out.add(fresh);
+                }
             }
         }
         return out;
+    }
+
+    private static boolean hasChanges(List<Channel> before, List<Channel> after) {
+        if (before.size() != after.size()) return true;
+        for (int i = 0; i < before.size(); i++) {
+            Channel a = before.get(i);
+            Channel b = after.get(i);
+            if (a == null || b == null) return true;
+            if (a.getId() != b.getId()) return true;
+            if (!nullToEmpty(a.getTitle()).equals(nullToEmpty(b.getTitle()))) return true;
+            if (!nullToEmpty(a.getLogoUrl()).equals(nullToEmpty(b.getLogoUrl()))) return true;
+            if (!nullToEmpty(a.getGroupTitle()).equals(nullToEmpty(b.getGroupTitle()))) return true;
+        }
+        return false;
     }
 
     private static List<Channel> loadRaw(Context context) {
@@ -146,13 +172,15 @@ public final class RecentChannelsStore {
         return null;
     }
 
-    private static Set<String> buildPlaylistKeys(List<Channel> playlist) {
-        Set<String> keys = new HashSet<>();
+    private static java.util.Map<String, Channel> buildPlaylistMap(List<Channel> playlist) {
+        java.util.Map<String, Channel> map = new java.util.HashMap<>();
         for (Channel c : playlist) {
             String key = channelIdentityKey(c);
-            if (key != null) keys.add(key);
+            if (key != null && !map.containsKey(key)) {
+                map.put(key, c);
+            }
         }
-        return keys;
+        return map;
     }
 
     private static JSONObject toJson(Channel c) {

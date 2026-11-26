@@ -71,6 +71,68 @@ public final class ChannelPlaybackMeta {
         return meta.isActive() ? meta : null;
     }
 
+    /**
+     * Maps {@code /api/channels/{id}/stream} JSON responses (supporting both camelCase and
+     * snake_case backend payloads) into {@link ChannelPlaybackMeta} without dropping
+     * {@code origin}, {@code header_iptv}/{@code headers}, {@code header_license}/{@code licenseHeaders},
+     * or {@code jenis}/{@code streamType}.
+     */
+    public static ChannelPlaybackMeta fromApiStreamResponse(JSONObject json) {
+        if (json == null) return null;
+        try {
+            JSONObject norm = new JSONObject();
+            norm.put("jenis", optCleanString(json, "jenis", "streamType", "stream_type"));
+            norm.put("drm_type", optCleanString(json, "drmType", "drm_type"));
+            norm.put("drm_key", optCleanString(json, "drmKey", "drm_key"));
+            norm.put("url_license", optCleanString(json, "urlLicense", "url_license", "licenseUrl", "license_url"));
+            norm.put("user_agent", optCleanString(json, "userAgent", "user_agent"));
+            norm.put("referer", optCleanString(json, "referer", "Referer"));
+            norm.put("origin", optCleanString(json, "origin", "Origin"));
+
+            String headerIptv = optJsonOrString(json, "header_iptv", "headerIptv", "headers", "streamHeaders");
+            if (!headerIptv.isEmpty()) {
+                norm.put("header_iptv", headerIptv);
+            }
+            String headerLicense = optJsonOrString(json, "header_license", "headerLicense", "licenseHeaders", "drmHeaders");
+            if (!headerLicense.isEmpty()) {
+                norm.put("header_license", headerLicense);
+            }
+            return fromVisionPlusObject(norm);
+        } catch (Exception e) {
+            return fromVisionPlusObject(json);
+        }
+    }
+
+    static String optCleanString(JSONObject json, String... keys) {
+        if (json == null || keys == null) return "";
+        for (String key : keys) {
+            if (key == null || json.isNull(key)) continue;
+            String val = json.optString(key, "").trim();
+            if (!val.isEmpty() && !"null".equalsIgnoreCase(val)) {
+                return val;
+            }
+        }
+        return "";
+    }
+
+    private static String optJsonOrString(JSONObject json, String... keys) {
+        if (json == null || keys == null) return "";
+        for (String key : keys) {
+            if (key == null || json.isNull(key)) continue;
+            Object raw = json.opt(key);
+            if (raw instanceof JSONObject) {
+                return raw.toString();
+            }
+            if (raw instanceof String) {
+                String s = ((String) raw).trim();
+                if (!s.isEmpty() && !"null".equalsIgnoreCase(s) && !"{}".equals(s)) {
+                    return s;
+                }
+            }
+        }
+        return "";
+    }
+
     private static boolean looksLikeInlineClearKey(String license) {
         if (license == null) return false;
         int colon = license.indexOf(':');
@@ -131,6 +193,15 @@ public final class ChannelPlaybackMeta {
     public void putInIntent(Intent intent) {
         if (intent == null || TextUtils.isEmpty(rawJson)) return;
         intent.putExtra(EXTRA_JSON, rawJson);
+    }
+
+    public static void putOrClearInIntent(Intent intent, ChannelPlaybackMeta meta) {
+        if (intent == null) return;
+        if (meta != null && !TextUtils.isEmpty(meta.rawJson)) {
+            intent.putExtra(EXTRA_JSON, meta.rawJson);
+        } else {
+            intent.removeExtra(EXTRA_JSON);
+        }
     }
 
     public String getJenis() {

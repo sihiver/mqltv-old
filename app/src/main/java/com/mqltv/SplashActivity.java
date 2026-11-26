@@ -74,9 +74,14 @@ public class SplashActivity extends FragmentActivity {
         }
         versionView.setText("MQLTV · v" + ver);
 
-        // Async time sync if available
+        // Async time sync & pre-warm playlist/account status during splash animation
         try {
-            TimeSync.syncAsync(getApplicationContext());
+            android.content.Context appCtx = getApplicationContext();
+            TimeSync.syncAsync(appCtx);
+            if (AuthPrefs.isLoggedIn(appCtx)) {
+                AccountStatusRefresher.refreshIfDue(appCtx);
+                PlaylistRepository.warmUpAsync(appCtx);
+            }
         } catch (Throwable ignored) {
         }
 

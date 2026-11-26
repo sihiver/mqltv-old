@@ -176,13 +176,14 @@ public final class ChannelMixerAudioProcessor extends BaseAudioProcessor {
         totalCorrelation += correlation;
         validBlocksCollected++;
 
-        // We require 5 valid audio blocks (approx. 400ms of active audio) to determine correlation
-        if (validBlocksCollected >= 5) {
+        // Require 12 active non-silent blocks (~1.0s of active audio) and a strict near-zero
+        // correlation threshold (< 0.20) so wide-stereo music/effects do not false-trigger dual-mono.
+        if (validBlocksCollected >= 12) {
             double avgCorrelation = totalCorrelation / validBlocksCollected;
             detectionDone = true;
 
-            // Highly uncorrelated (avgCorrelation < 0.40) implies different audio source on left/right (dual-mono)
-            if (avgCorrelation < 0.40) {
+            // Uncorrelated (avgCorrelation < 0.20) implies independent audio sources on L/R (dual-mono)
+            if (avgCorrelation < 0.20) {
                 // In Indonesian TV channels, Left is Indonesian and Right is English/Original.
                 final int suggestedMode = MODE_LEFT_ONLY;
                 

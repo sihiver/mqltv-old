@@ -29,10 +29,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import okhttp3.Call;
-import okhttp3.Request;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
-import org.json.JSONObject;
 
 import org.videolan.libvlc.LibVLC;
 import org.videolan.libvlc.Media;
@@ -61,6 +57,7 @@ public class VlcPlayerActivity extends FragmentActivity {
     private ProgressBar loading;
     @Nullable private StreamLoadingHelper loadingHelper;
     private boolean released = false;
+    private boolean pausedByLifecycle = false;
 
     private PlayerChannelOverlayController channelOverlay;
 
@@ -324,6 +321,15 @@ public class VlcPlayerActivity extends FragmentActivity {
         @Override
         public void run() {
             if (isFinishing() || mediaPlayer == null || libVLC == null) return;
+            int currentId = getIntent().getIntExtra(Constants.EXTRA_CHANNEL_ID, 0);
+            if (vlcRetryCount >= 2 && currentId > 0) {
+                // Re-fetch fresh stream URL/token on 2nd+ retry in case CDN token expired
+                StreamInfoCache.invalidate(currentId);
+                String curTitle = getIntent().getStringExtra(Constants.EXTRA_TITLE);
+                Channel dummy = new Channel(currentId, curTitle != null ? curTitle : "Channel", "", "", false, 0);
+                performVlcChannelStreamLoad(dummy, true);
+                return;
+            }
             String currentUrl = getIntent().getStringExtra(Constants.EXTRA_URL);
             if (currentUrl == null || currentUrl.isEmpty()) return;
             ChannelPlaybackMeta meta = ChannelPlaybackMeta.fromIntent(getIntent());
@@ -415,17 +421,29 @@ public class VlcPlayerActivity extends FragmentActivity {
         boolean forceHwOnly = PlaybackPrefs.isVlcHwForceOnly(this);
 
         int vout = PlaybackPrefs.getVlcVout(this);
-        // Force android_display on this device; gles2 crashes with EGL config error.
-        String voutName = "android_display";
-        if (vout == PlaybackPrefs.VLC_VOUT_GLES2) {
-            Log.w(TAG, "VLC vout gles2 causes EGL crash; forcing android_display");
-        } else if (vout == PlaybackPrefs.VLC_VOUT_ANDROID_SURFACE) {
-            Log.w(TAG, "VLC vout android_surface not available; forcing android_display");
+        if (useTexture) {
+            // Let LibVLC choose the appropriate SurfaceTexture vout unless android_display was explicitly picked
+            if (vout == PlaybackPrefs.VLC_VOUT_ANDROID_DISPLAY) {
+                options.add("--vout=android_display");
+                options.add("--android-display-chroma=RV32");
+            } else if (vout == PlaybackPrefs.VLC_VOUT_GLES2 && android.os.Build.VERSION.SDK_INT >= 23) {
+                options.add("--vout=gles2");
+            }
+        } else {
+            if (vout == PlaybackPrefs.VLC_VOUT_GLES2 && android.os.Build.VERSION.SDK_INT >= 23) {
+                options.add("--vout=gles2");
+            } else {
+                if (vout == PlaybackPrefs.VLC_VOUT_GLES2) {
+                    Log.w(TAG, "VLC vout gles2 unsafe on legacy SDK; using android_display");
+                } else if (vout == PlaybackPrefs.VLC_VOUT_ANDROID_SURFACE) {
+                    Log.w(TAG, "VLC vout android_surface removed in LibVLC 3; using android_display");
+                }
+                options.add("--vout=android_display");
+                // Always use 32-bit chroma (RV32) to prevent 16-bit color banding on modern TV displays
+                // and prevent frozen video on legacy SoCs.
+                options.add("--android-display-chroma=RV32");
+            }
         }
-        options.add("--vout=" + voutName);
-        // Always use 32-bit chroma (RV32) to prevent 16-bit color banding on modern TV displays
-        // and prevent frozen video on legacy SoCs.
-        options.add("--android-display-chroma=RV32");
 
         if (deinterlace) {
             options.add("--deinterlace=1");
@@ -675,14 +693,28 @@ public class VlcPlayerActivity extends FragmentActivity {
         if (!PlaybackAccessEnforcer.ensureAccessOrFinish(this, LoginActivity.DEST_LIVE_TV)) return;
         uiHandler.removeCallbacks(accessTick);
         uiHandler.post(accessTick);
+        if (pausedByLifecycle && mediaPlayer != null) {
+            pausedByLifecycle = false;
+            try {
+                requestAudioFocus();
+                mediaPlayer.play();
+            } catch (Exception ignored) {}
+        }
     }
 
     @Override
     protected void onPause() {
         stopIdleTimer();
         uiHandler.removeCallbacks(accessTick);
+        if (mediaPlayer != null) {
+            try {
+                if (mediaPlayer.isPlaying()) {
+                    pausedByLifecycle = true;
+                    mediaPlayer.pause();
+                }
+            } catch (Exception ignored) {}
+        }
         super.onPause();
-        releasePlayer();
     }
 
     @Override
@@ -794,6 +826,10 @@ public class VlcPlayerActivity extends FragmentActivity {
             }
         }
 
+        performVlcChannelStreamLoad(channel, false);
+    }
+
+    private void performVlcChannelStreamLoad(@NonNull Channel channel, boolean bypassCache) {
         isZapping = true;
         final long currentZapSeq = ++zapSequence;
 
@@ -817,89 +853,37 @@ public class VlcPlayerActivity extends FragmentActivity {
         final int targetId = channel.getId();
         final String targetTitle = channel.getTitle();
 
-        StreamInfoCache.Entry cached = StreamInfoCache.get(targetId);
-        if (cached != null) {
-            applyResolvedVlcStream(channel, targetId, targetTitle, cached.streamUrl, cached.meta, currentZapSeq);
-            return;
+        if (!bypassCache) {
+            StreamInfoCache.Entry cached = StreamInfoCache.get(targetId);
+            if (cached != null) {
+                applyResolvedVlcStream(channel, targetId, targetTitle, cached.streamUrl, cached.meta, currentZapSeq);
+                return;
+            }
         }
 
         ZAP_EXECUTOR.execute(() -> {
             if (currentZapSeq != zapSequence) return;
-            try {
-                String baseUrl = AuthPrefs.getBaseUrl(VlcPlayerActivity.this);
-                String token = AuthPrefs.getAccessToken(VlcPlayerActivity.this);
-                String url = baseUrl + "/api/channels/" + targetId + "/stream";
-                Request req = new Request.Builder()
-                        .url(url)
-                        .header("User-Agent", "MQLTV/1.0")
-                        .header("Authorization", "Bearer " + token)
-                        .build();
-
-                Call call = NetworkClient.getClient().newCall(req);
-                activeZapCall = call;
-                try (Response resp = call.execute()) {
-                    ResponseBody body = resp.body();
-                    if (!resp.isSuccessful() || body == null) {
-                        int code = resp != null ? resp.code() : 0;
-                        String errorMsg = "Gagal memuat stream (HTTP " + code + ")";
-                        if (body != null) {
-                            try {
-                                JSONObject errObj = new JSONObject(body.string());
-                                String parsedErr = errObj.optString("error", "");
-                                if (!parsedErr.isEmpty()) errorMsg = parsedErr;
-                            } catch (Exception ignored) {}
-                        }
-                        final String finalErrorMsg = errorMsg;
-                        runOnUiThread(() -> {
-                            if (isFinishing() || currentZapSeq != zapSequence) return;
-                            isZapping = false;
-                            if (mediaPlayer != null) {
-                                try { mediaPlayer.setVolume(100); } catch (Exception ignored) {}
-                            }
-                            if ((code == 401 || code == 403) && finalErrorMsg.toLowerCase().contains("subscription tidak aktif")) {
-                                SubscriptionGuard.showExpired(VlcPlayerActivity.this);
-                            } else {
-                                Toast.makeText(VlcPlayerActivity.this, finalErrorMsg, Toast.LENGTH_LONG).show();
-                            }
-                        });
-                        return;
-                    }
-
-                    JSONObject json = new JSONObject(body.string());
-                    String streamUrl = json.optString("streamUrl", "");
-                    if (streamUrl.isEmpty()) {
-                        runOnUiThread(() -> {
-                            if (isFinishing() || currentZapSeq != zapSequence) return;
-                            isZapping = false;
-                            if (mediaPlayer != null) {
-                                try { mediaPlayer.setVolume(100); } catch (Exception ignored) {}
-                            }
-                            Toast.makeText(VlcPlayerActivity.this, "Stream tidak tersedia", Toast.LENGTH_SHORT).show();
-                        });
-                        return;
-                    }
-
-                    JSONObject fakeMeta = new JSONObject();
-                    fakeMeta.put("drm_type", json.isNull("drmType") ? "" : json.optString("drmType", ""));
-                    fakeMeta.put("drm_key", json.isNull("drmKey") ? "" : json.optString("drmKey", ""));
-                    fakeMeta.put("user_agent", json.isNull("userAgent") ? "" : json.optString("userAgent", ""));
-                    fakeMeta.put("referer", json.isNull("referer") ? "" : json.optString("referer", ""));
-                    ChannelPlaybackMeta meta = ChannelPlaybackMeta.fromVisionPlusObject(fakeMeta);
-                    StreamInfoCache.put(targetId, streamUrl, meta);
-
-                    runOnUiThread(() -> applyResolvedVlcStream(channel, targetId, targetTitle, streamUrl, meta, currentZapSeq));
-                }
-            } catch (Exception e) {
-                if (activeZapCall != null && activeZapCall.isCanceled()) return;
+            Call call = ChannelStreamResolver.newStreamCall(VlcPlayerActivity.this, targetId);
+            activeZapCall = call;
+            ChannelStreamResolver.Result result = ChannelStreamResolver.executeStreamCall(targetId, call);
+            if (result.canceled) return;
+            if (!result.success) {
                 runOnUiThread(() -> {
                     if (isFinishing() || currentZapSeq != zapSequence) return;
                     isZapping = false;
                     if (mediaPlayer != null) {
                         try { mediaPlayer.setVolume(100); } catch (Exception ignored) {}
                     }
-                    Toast.makeText(VlcPlayerActivity.this, "Error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    if (result.subscriptionExpired) {
+                        SubscriptionGuard.showExpired(VlcPlayerActivity.this);
+                    } else {
+                        Toast.makeText(VlcPlayerActivity.this, result.errorMessage, Toast.LENGTH_LONG).show();
+                    }
                 });
+                return;
             }
+            runOnUiThread(() -> applyResolvedVlcStream(
+                    channel, targetId, targetTitle, result.streamUrl, result.meta, currentZapSeq));
         });
     }
 
@@ -909,16 +893,16 @@ public class VlcPlayerActivity extends FragmentActivity {
         if (isFinishing() || currentZapSeq != zapSequence) return;
 
         // Check if channel requires DRM (Media3/ExoPlayer), or is Radio, or preferred player is MX Player
-        boolean isRadio = channel.getGroupTitle() != null && channel.getGroupTitle().toLowerCase().contains("radio");
+        boolean isRadio = PlayerIntents.isRadioChannel(channel);
         boolean requiresDrm = meta != null && meta.requiresExoDrm();
         boolean useMx = PlaybackPrefs.isUseMxPlayer(VlcPlayerActivity.this) && (meta == null || !meta.requiresExoDrm());
 
         if (isRadio || requiresDrm || useMx) {
             releasePlayer();
             Intent intent;
-            if (requiresDrm) {
-                intent = PlayerIntents.createPlayIntent(VlcPlayerActivity.this, channel.getId(), channel.getTitle(), streamUrl, meta);
-            } else if (isRadio) {
+            if (isRadio) {
+                intent = PlayerIntents.createRadioPlayIntent(VlcPlayerActivity.this, channel, streamUrl, meta);
+            } else if (requiresDrm) {
                 intent = PlayerIntents.createPlayIntent(VlcPlayerActivity.this, channel.getId(), channel.getTitle(), streamUrl, meta);
             } else {
                 intent = PlayerIntents.createPreferredPlayIntent(VlcPlayerActivity.this, channel.getId(), channel.getTitle(), streamUrl, meta);
@@ -933,7 +917,7 @@ public class VlcPlayerActivity extends FragmentActivity {
         getIntent().putExtra(Constants.EXTRA_CHANNEL_ID, targetId);
         getIntent().putExtra(Constants.EXTRA_TITLE, targetTitle);
         getIntent().putExtra(Constants.EXTRA_URL, streamUrl);
-        if (meta != null) meta.putInIntent(getIntent());
+        ChannelPlaybackMeta.putOrClearInIntent(getIntent(), meta);
 
         PresenceReporter.startPlayback(getApplicationContext(), targetTitle, streamUrl);
         if (loadingHelper != null) {

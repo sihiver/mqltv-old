@@ -110,6 +110,11 @@ public final class PlayerChannelOverlayController {
     private Runnable pendingFocusRunnable = null;
     private long lastDirectionalNavAtMs = 0L;
     private int lastDirectionalNavKey = KeyEvent.KEYCODE_UNKNOWN;
+    private boolean manualOverlayRefreshInFlight = false;
+    private final PlaylistRepository.Listener playlistListener = updated -> {
+        if (worker.isShutdown()) return;
+        worker.execute(() -> applyLoadedChannelList(updated, null));
+    };
 
     public PlayerChannelOverlayController(@NonNull Activity activity, @NonNull PlayerLauncher launcher) {
         this.activity = activity;
@@ -158,6 +163,8 @@ public final class PlayerChannelOverlayController {
             categoryText.setFocusable(false);
             categoryText.setFocusableInTouchMode(false);
         }
+
+        PlaylistRepository.addListener(playlistListener);
 
         View left = activity.findViewById(R.id.player_channel_overlay_arrow_left);
         View right = activity.findViewById(R.id.player_channel_overlay_arrow_right);
@@ -354,6 +361,7 @@ public final class PlayerChannelOverlayController {
     }
 
     public void destroy() {
+        PlaylistRepository.removeListener(playlistListener);
         MAIN.removeCallbacks(hideQuickInfoRunnable);
         try {
             worker.shutdownNow();
@@ -456,8 +464,36 @@ public final class PlayerChannelOverlayController {
             nextCategory();
             return true;
         }
+        if (key == KeyEvent.KEYCODE_PROG_GREEN || key == KeyEvent.KEYCODE_PROG_YELLOW) {
+            refreshOverlayPlaylistManual();
+            return true;
+        }
 
         return false;
+    }
+
+    private void refreshOverlayPlaylistManual() {
+        if (manualOverlayRefreshInFlight) return;
+        manualOverlayRefreshInFlight = true;
+        if (categoryText != null) {
+            categoryText.setText("Memuat ulang...");
+        }
+        android.widget.Toast.makeText(activity, "Memperbarui daftar saluran...", android.widget.Toast.LENGTH_SHORT).show();
+        PlaylistRepository.forceRefreshAsync(appContext, (success, channels, errorMessage) -> {
+            manualOverlayRefreshInFlight = false;
+            if (activity.isFinishing()) return;
+            if (success) {
+                worker.execute(() -> applyLoadedChannelList(channels, () ->
+                        android.widget.Toast.makeText(activity,
+                                "Daftar saluran diperbarui (" + allChannels.size() + " saluran)",
+                                android.widget.Toast.LENGTH_SHORT).show()));
+            } else {
+                applyCategory(categoryIndex);
+                String msg = (errorMessage != null && !errorMessage.isEmpty())
+                        ? errorMessage : "Gagal memperbarui saluran";
+                android.widget.Toast.makeText(activity, msg, android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     private int getFocusedListAdapterPosition() {
@@ -684,58 +720,65 @@ public final class PlayerChannelOverlayController {
 
         final Runnable callback = onDone;
         worker.execute(() -> {
-            List<Channel> loaded = loadChannels(appContext);
-            final List<Channel> loadedFinal = (loaded != null) ? loaded : Collections.emptyList();
-            
-            boolean isRadioMode = false;
-            for (Channel c : loadedFinal) {
-                if (c != null && c.getId() == currentId) {
-                    String g = c.getGroupTitle();
-                    if (g != null && g.toLowerCase().contains("radio")) {
-                        isRadioMode = true;
-                    }
-                    break;
-                }
+            // Instant SWR: avoid competing network download while video player is starting buffering
+            List<Channel> loaded = PlaylistRepository.getCachedInstant(appContext);
+            if (!loaded.isEmpty()) {
+                PlaylistRepository.revalidateIfStaleAsync(appContext);
+            } else {
+                loaded = loadChannels(appContext);
             }
+            applyLoadedChannelList(loaded, callback);
+        });
+    }
 
-            List<Channel> filtered = new ArrayList<>();
-            for (Channel c : loadedFinal) {
-                if (c == null) continue;
+    private void applyLoadedChannelList(@Nullable List<Channel> loaded, @Nullable Runnable callback) {
+        final List<Channel> loadedFinal = (loaded != null) ? loaded : Collections.emptyList();
+
+        boolean isRadioMode = false;
+        for (Channel c : loadedFinal) {
+            if (c != null && c.getId() == currentId) {
                 String g = c.getGroupTitle();
-                boolean isRadio = g != null && g.toLowerCase().contains("radio");
-                if (isRadio == isRadioMode) {
-                    filtered.add(c);
+                if (g != null && g.toLowerCase(Locale.US).contains("radio")) {
+                    isRadioMode = true;
                 }
+                break;
+            }
+        }
+
+        List<Channel> filtered = new ArrayList<>();
+        for (Channel c : loadedFinal) {
+            if (c == null) continue;
+            String g = c.getGroupTitle();
+            boolean isRadio = g != null && g.toLowerCase(Locale.US).contains("radio");
+            if (isRadio == isRadioMode) {
+                filtered.add(c);
+            }
+        }
+
+        final CategoryState state = buildCategories(filtered);
+
+        MAIN.post(() -> {
+            isLoading.set(false);
+            List<Channel> orderedAll = state.map.get("ALL CHANNELS");
+            allChannels = (orderedAll != null && !orderedAll.isEmpty()) ? orderedAll : filtered;
+            categories.clear();
+            categories.addAll(state.labels);
+            byCategory.clear();
+            byCategory.putAll(state.map);
+
+            int idx = pickInitialCategoryIndex(state, currentId);
+            categoryIndex = (idx >= 0) ? idx : 0;
+
+            if (isVisible()) {
+                applyCategory(categoryIndex);
+                focusCurrentChannel();
             }
 
-            final CategoryState state = buildCategories(filtered);
+            if (callback != null) callback.run();
 
-            MAIN.post(() -> {
-                isLoading.set(false);
-                List<Channel> orderedAll = state.map.get("ALL CHANNELS");
-                allChannels = (orderedAll != null && !orderedAll.isEmpty()) ? orderedAll : filtered;
-                categories.clear();
-                categories.addAll(state.labels);
-                byCategory.clear();
-                byCategory.putAll(state.map);
-
-                // Always pick the initial category so categoryIndex is ready
-                // when show() is called later, even if overlay is not yet open.
-                int idx = pickInitialCategoryIndex(state, currentId);
-                categoryIndex = (idx >= 0) ? idx : 0;
-
-                if (isVisible()) {
-                    applyCategory(categoryIndex);
-                    focusCurrentChannel();
-                }
-
-                if (callback != null) callback.run();
-
-                // Flush any callbacks that were queued while loading.
-                Runnable queued = pendingAfterLoad;
-                pendingAfterLoad = null;
-                if (queued != null) queued.run();
-            });
+            Runnable queued = pendingAfterLoad;
+            pendingAfterLoad = null;
+            if (queued != null) queued.run();
         });
     }
 

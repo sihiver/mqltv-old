@@ -2,6 +2,7 @@ package com.mqltv;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.net.Uri;
@@ -24,6 +25,11 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import java.io.IOException;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import okhttp3.Call;
 
 public class NativePlayerActivity extends Activity {
 
@@ -43,6 +49,11 @@ public class NativePlayerActivity extends Activity {
     private MediaPlayer mediaPlayer;
     private String url;
     private String title;
+    private boolean surfaceAvailable = false;
+    private boolean pausedByLifecycle = false;
+    private long zapSequence = 0;
+    @Nullable private volatile Call activeZapCall = null;
+    private static final ExecutorService ZAP_EXECUTOR = Executors.newSingleThreadExecutor();
 
     private PlayerChannelOverlayController channelOverlay;
 
@@ -241,16 +252,7 @@ public class NativePlayerActivity extends Activity {
         title = getIntent().getStringExtra(Constants.EXTRA_TITLE);
         url = getIntent().getStringExtra(Constants.EXTRA_URL);
 
-        channelOverlay = new PlayerChannelOverlayController(this, channel -> {
-            if (channel == null) return;
-            if (!LoginGuard.ensureLoggedIn(NativePlayerActivity.this, LoginActivity.DEST_LIVE_TV)) return;
-            if (!SubscriptionGuard.ensureNotExpired(NativePlayerActivity.this)) return;
-            RecentChannelsStore.record(NativePlayerActivity.this, channel);
-            PresenceReporter.reportOnlineLaunch(NativePlayerActivity.this, channel.getTitle(), channel.getUrl());
-            showLoading(true);
-            releasePlayer();
-            PlayerIntents.launchPlayer(NativePlayerActivity.this, channel, this::finish);
-        });
+        channelOverlay = new PlayerChannelOverlayController(this, this::switchChannelInPlace);
         int currentId = getIntent().getIntExtra(Constants.EXTRA_CHANNEL_ID, 0);
         channelOverlay.setCurrentChannelId(currentId);
         channelOverlay.showQuickInfoBannerForChannelId(currentId);
@@ -280,6 +282,7 @@ public class NativePlayerActivity extends Activity {
             @Override
             public void surfaceCreated(@NonNull SurfaceHolder holder) {
                 Log.d(TAG, "surfaceCreated");
+                surfaceAvailable = true;
                 startPlayback(holder);
             }
 
@@ -290,11 +293,121 @@ public class NativePlayerActivity extends Activity {
             @Override
             public void surfaceDestroyed(@NonNull SurfaceHolder holder) {
                 Log.d(TAG, "surfaceDestroyed");
+                surfaceAvailable = false;
                 releasePlayer();
             }
         });
 
         mainHandler.postDelayed(watchdog, 2000);
+    }
+
+    public void switchChannelInPlace(@Nullable Channel channel) {
+        if (channel == null || isFinishing()) return;
+
+        int currentId = getIntent().getIntExtra(Constants.EXTRA_CHANNEL_ID, 0);
+        if (currentId != 0 && channel.getId() == currentId) return;
+        getIntent().putExtra(Constants.EXTRA_CHANNEL_ID, channel.getId());
+
+        if (!LoginGuard.ensureLoggedIn(this, LoginActivity.DEST_LIVE_TV)) return;
+        if (!SubscriptionGuard.ensureNotExpired(this)) return;
+
+        nativeErrorRetryCount = 0;
+        RecentChannelsStore.record(this, channel);
+        PresenceReporter.reportOnlineLaunch(this, channel.getTitle(), channel.getUrl());
+
+        if (channelOverlay != null) {
+            channelOverlay.setCurrentChannelId(channel.getId());
+            if (!channelOverlay.isVisible()) {
+                channelOverlay.showQuickInfoBannerForChannelId(channel.getId());
+            }
+        }
+
+        performNativeChannelStreamLoad(channel, false);
+    }
+
+    private void performNativeChannelStreamLoad(@NonNull Channel channel, boolean bypassCache) {
+        final long currentZapSeq = ++zapSequence;
+
+        Call prevCall = activeZapCall;
+        if (prevCall != null) {
+            try { prevCall.cancel(); } catch (Exception ignored) {}
+        }
+
+        setMuted(true);
+        showLoading(true);
+
+        final int targetId = channel.getId();
+        final String targetTitle = channel.getTitle();
+
+        if (!bypassCache) {
+            StreamInfoCache.Entry cached = StreamInfoCache.get(targetId);
+            if (cached != null) {
+                applyResolvedNativeStream(channel, targetId, targetTitle, cached.streamUrl, cached.meta, currentZapSeq);
+                return;
+            }
+        }
+
+        ZAP_EXECUTOR.execute(() -> {
+            if (currentZapSeq != zapSequence) return;
+            Call call = ChannelStreamResolver.newStreamCall(NativePlayerActivity.this, targetId);
+            activeZapCall = call;
+            ChannelStreamResolver.Result result = ChannelStreamResolver.executeStreamCall(targetId, call);
+            if (result.canceled) return;
+            if (!result.success) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || currentZapSeq != zapSequence) return;
+                    showLoading(false);
+                    setMuted(false);
+                    if (result.subscriptionExpired) {
+                        SubscriptionGuard.showExpired(NativePlayerActivity.this);
+                    } else {
+                        Toast.makeText(NativePlayerActivity.this, result.errorMessage, Toast.LENGTH_LONG).show();
+                    }
+                });
+                return;
+            }
+            runOnUiThread(() -> applyResolvedNativeStream(
+                    channel, targetId, targetTitle, result.streamUrl, result.meta, currentZapSeq));
+        });
+    }
+
+    private void applyResolvedNativeStream(@NonNull Channel channel, int targetId, String targetTitle,
+                                           @NonNull String streamUrl, @Nullable ChannelPlaybackMeta meta,
+                                           long currentZapSeq) {
+        if (isFinishing() || currentZapSeq != zapSequence) return;
+
+        boolean isRadio = PlayerIntents.isRadioChannel(channel);
+        boolean requiresDrm = meta != null && meta.requiresExoDrm();
+        boolean useMx = PlaybackPrefs.isUseMxPlayer(this) && !requiresDrm;
+        Class<?> target = PlayerIntents.getTargetPlayerActivity(this, meta);
+
+        if (isRadio || requiresDrm || useMx || target != NativePlayerActivity.class) {
+            releasePlayer();
+            Intent intent = isRadio
+                    ? PlayerIntents.createRadioPlayIntent(this, channel, streamUrl, meta)
+                    : PlayerIntents.createPreferredPlayIntent(this, channel.getId(), channel.getTitle(), streamUrl, meta);
+            startActivity(intent);
+            finish();
+            return;
+        }
+
+        title = targetTitle;
+        url = streamUrl;
+        setTitle(targetTitle);
+        getIntent().putExtra(Constants.EXTRA_CHANNEL_ID, targetId);
+        getIntent().putExtra(Constants.EXTRA_TITLE, targetTitle);
+        getIntent().putExtra(Constants.EXTRA_URL, streamUrl);
+        ChannelPlaybackMeta.putOrClearInIntent(getIntent(), meta);
+
+        PresenceReporter.startPlayback(getApplicationContext(), targetTitle, streamUrl);
+        if (loadingHelper != null) {
+            loadingHelper.setStreamUrl(streamUrl);
+        }
+
+        releasePlayer();
+        if (surfaceAvailable && surfaceView != null) {
+            startPlayback(surfaceView.getHolder());
+        }
     }
 
     @Override
@@ -304,6 +417,18 @@ public class NativePlayerActivity extends Activity {
         if (!PlaybackAccessEnforcer.ensureAccessOrFinish(this, LoginActivity.DEST_LIVE_TV)) return;
         mainHandler.removeCallbacks(accessTick);
         mainHandler.post(accessTick);
+        if (mediaPlayer == null && surfaceAvailable && surfaceView != null) {
+            pausedByLifecycle = false;
+            startPlayback(surfaceView.getHolder());
+        } else if (pausedByLifecycle && mediaPlayer != null && prepared) {
+            pausedByLifecycle = false;
+            try {
+                requestAudioFocus();
+                mediaPlayer.start();
+                started = true;
+                updatePlayPauseUi();
+            } catch (Throwable ignored) {}
+        }
     }
 
     private int nativeErrorRetryCount = 0;
@@ -461,8 +586,13 @@ public class NativePlayerActivity extends Activity {
             mp.setDisplay(holder);
 
             Uri uri = Uri.parse(url);
-            // Use setDataSource(Context, Uri) for better compatibility.
-            mp.setDataSource(getApplicationContext(), uri);
+            ChannelPlaybackMeta meta = ChannelPlaybackMeta.fromIntent(getIntent());
+            Map<String, String> headers = VisionPlusPlayback.mergedStreamHeaders(meta);
+            if (headers != null && !headers.isEmpty()) {
+                mp.setDataSource(getApplicationContext(), uri, headers);
+            } else {
+                mp.setDataSource(getApplicationContext(), uri);
+            }
 
             // For some legacy devices, preparing async is safer.
             mp.prepareAsync();
@@ -649,46 +779,65 @@ public class NativePlayerActivity extends Activity {
     }
 
     @Override
-    public boolean onKeyDown(int keyCode, KeyEvent event) {
+    public boolean dispatchKeyEvent(KeyEvent event) {
         if (channelOverlay != null && channelOverlay.handleKeyEvent(event)) return true;
 
-        if (keyCode == KeyEvent.KEYCODE_CHANNEL_UP || keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-            if (channelOverlay != null) {
-                channelOverlay.zapNextChannel();
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            int keyCode = event.getKeyCode();
+            if (keyCode == KeyEvent.KEYCODE_CHANNEL_UP || keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                if (channelOverlay != null) {
+                    channelOverlay.zapNextChannel();
+                    return true;
+                }
+            } else if (keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (channelOverlay != null) {
+                    channelOverlay.zapPrevChannel();
+                    return true;
+                }
+            } else if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_SPACE) {
+                togglePlayPause();
                 return true;
             }
         }
-        if (keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-            if (channelOverlay != null) {
-                channelOverlay.zapPrevChannel();
-                return true;
-            }
-        }
+        return super.dispatchKeyEvent(event);
+    }
 
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            finish();
-            return true;
+    @Override
+    public void onBackPressed() {
+        if (channelOverlay != null && channelOverlay.isVisible()) {
+            channelOverlay.hide();
+            return;
         }
-
-        if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
-            // OK is used to open the channel list overlay.
-            return true;
-        }
-
-        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_SPACE) {
-            togglePlayPause();
-            return true;
-        }
-
-        return super.onKeyDown(keyCode, event);
+        super.onBackPressed();
     }
 
     @Override
     protected void onPause() {
         stopIdleTimer();
         mainHandler.removeCallbacks(accessTick);
+        if (mediaPlayer != null && prepared) {
+            try {
+                if (mediaPlayer.isPlaying()) {
+                    pausedByLifecycle = true;
+                    mediaPlayer.pause();
+                }
+            } catch (Throwable ignored) {}
+        }
         super.onPause();
-        // Stop playback when leaving.
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        mainHandler.removeCallbacks(accessTick);
+        Call prevCall = activeZapCall;
+        if (prevCall != null) {
+            try { prevCall.cancel(); } catch (Exception ignored) {}
+            activeZapCall = null;
+        }
+        if (isFinishing()) {
+            PresenceReporter.stopPlayback(getApplicationContext());
+        }
         releasePlayer();
     }
 

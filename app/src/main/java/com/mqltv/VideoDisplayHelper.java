@@ -172,19 +172,18 @@ public final class VideoDisplayHelper {
         if (container == null || surface == null || context == null) return;
         if (visibleWidth <= 0 || visibleHeight <= 0) return;
 
-        int sn = sarNum <= 0 ? 1 : sarNum;
-        int sd = sarDen <= 0 ? 1 : sarDen;
-        int w = visibleWidth * sn / sd;
-        int h = visibleHeight;
+        float sar = (sarNum > 0 && sarDen > 0) ? ((float) sarNum / (float) sarDen) : 1f;
 
         int containerW = container.getWidth();
         int containerH = container.getHeight();
         if (containerW <= 0 || containerH <= 0) return;
 
-        float par = (float) w / (float) Math.max(1, visibleHeight);
-        int effective = getEffectiveDisplayMode(context, w, h, par);
+        int effective = getEffectiveDisplayMode(context, visibleWidth, visibleHeight, sar);
         float forced = forcedAspectRatio(effective);
-        float videoAR = forced > 0f ? forced : displayAspect(w, h, 1f);
+        float videoAR = forced > 0f ? forced : displayAspect(visibleWidth, visibleHeight, sar);
+        if (videoAR <= 0f) {
+            videoAR = WIDESCREEN_ASPECT;
+        }
         float containerAR = (float) containerW / (float) containerH;
 
         boolean cover = effective == PlaybackPrefs.VIDEO_DISPLAY_FILL

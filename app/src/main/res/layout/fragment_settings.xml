@@ -1143,7 +1143,7 @@
                                 android:focusableInTouchMode="true"
                                 android:nextFocusLeft="@+id/menu_advanced"
                                 android:nextFocusUp="@+id/setting_vlc_deinterlace"
-                                android:nextFocusDown="@+id/btn_clear_cache" />
+                                android:nextFocusDown="@+id/btn_refresh_playlist" />
                         </LinearLayout>
 
                         <!-- Group: Perangkat & Pemeliharaan -->
@@ -1173,7 +1173,7 @@
                                 android:textSize="13sp" />
 
                             <LinearLayout
-                                android:id="@+id/btn_clear_cache"
+                                android:id="@+id/btn_refresh_playlist"
                                 android:layout_width="match_parent"
                                 android:layout_height="42dp"
                                 android:layout_marginTop="10dp"
@@ -1187,6 +1187,44 @@
                                 android:clickable="true"
                                 android:nextFocusLeft="@+id/menu_advanced"
                                 android:nextFocusUp="@+id/vlc_reset_button"
+                                android:nextFocusDown="@+id/btn_clear_cache">
+
+                                <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:duplicateParentState="true"
+                                    android:text="Muat Ulang Daftar Saluran (Playlist)"
+                                    android:textColor="@color/settings_item_text"
+                                    android:textSize="14sp"
+                                    android:fontFamily="sans-serif-medium" />
+
+                                <TextView
+                                    android:id="@+id/value_playlist_status"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:duplicateParentState="true"
+                                    android:text="Sinkronkan ›"
+                                    android:textColor="@color/settings_item_text"
+                                    android:alpha="0.85"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:id="@+id/btn_clear_cache"
+                                android:layout_width="match_parent"
+                                android:layout_height="42dp"
+                                android:layout_marginTop="8dp"
+                                android:background="@drawable/settings_action_bg"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingStart="16dp"
+                                android:paddingEnd="16dp"
+                                android:focusable="true"
+                                android:focusableInTouchMode="true"
+                                android:clickable="true"
+                                android:nextFocusLeft="@+id/menu_advanced"
+                                android:nextFocusUp="@+id/btn_refresh_playlist"
                                 android:nextFocusDown="@+id/btn_clear_cache">
 
                                 <TextView

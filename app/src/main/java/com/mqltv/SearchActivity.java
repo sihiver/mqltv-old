@@ -29,6 +29,14 @@ public class SearchActivity extends FragmentActivity {
     private List<Channel> allChannels = new ArrayList<>();
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final PlaylistRepository.Listener playlistListener = updated -> {
+        if (isFinishing()) return;
+        allChannels.clear();
+        allChannels.addAll(updated);
+        if (searchInput != null && searchInput.getText() != null) {
+            filter(searchInput.getText().toString());
+        }
+    };
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -92,15 +100,21 @@ public class SearchActivity extends FragmentActivity {
     }
 
     private void loadData() {
+        PlaylistRepository.addListener(playlistListener);
         emptyState.setText("Memuat data...");
         executor.execute(() -> {
-            List<Channel> data = new PlaylistRepository().loadForUser(this);
+            List<Channel> data = PlaylistRepository.getCachedInstant(this);
+            if (!data.isEmpty()) {
+                PlaylistRepository.revalidateIfStaleAsync(this);
+            } else {
+                data = new PlaylistRepository().loadForUser(this);
+            }
+            final List<Channel> finalData = data;
             mainHandler.post(() -> {
                 allChannels.clear();
-                if (data != null) {
-                    allChannels.addAll(data);
+                if (finalData != null) {
+                    allChannels.addAll(finalData);
                 }
-                // Trigger initial filter based on current text
                 filter(searchInput.getText().toString());
             });
         });
@@ -148,6 +162,7 @@ public class SearchActivity extends FragmentActivity {
 
     @Override
     protected void onDestroy() {
+        PlaylistRepository.removeListener(playlistListener);
         super.onDestroy();
         executor.shutdownNow();
     }

@@ -5,6 +5,7 @@ import android.content.Context;
 import androidx.annotation.NonNull;
 import androidx.annotation.OptIn;
 import androidx.annotation.StringRes;
+import androidx.media3.common.C;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 
@@ -57,10 +58,19 @@ public final class PlayerQualityHelper {
     }
 
     public static void apply(@NonNull DefaultTrackSelector trackSelector, int quality) {
+        apply(trackSelector, quality, false);
+    }
+
+    public static void apply(@NonNull DefaultTrackSelector trackSelector, int quality, boolean clearTrackOverrides) {
         DefaultTrackSelector.Parameters.Builder builder = trackSelector.buildUponParameters()
                 .setForceLowestBitrate(false)
                 .setMaxVideoBitrate(Integer.MAX_VALUE)
                 .clearVideoSizeConstraints();
+
+        if (clearTrackOverrides) {
+            builder.clearOverridesOfType(C.TRACK_TYPE_AUDIO);
+            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO);
+        }
 
         switch (quality) {
             case QUALITY_1080:

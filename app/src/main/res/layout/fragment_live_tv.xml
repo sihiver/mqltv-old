@@ -83,7 +83,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Tekan OK untuk memutar saluran · Tekan Atas di baris pertama untuk memilih kategori"
+                    android:text="OK untuk memutar · Atas di baris pertama untuk kategori · Menu untuk muat ulang"
                     android:textColor="#77FFFFFF"
                     android:textSize="12sp"
                     android:fontFamily="sans-serif" />
@@ -95,6 +95,42 @@
                 android:layout_width="0dp"
                 android:layout_height="0dp"
                 android:visibility="gone" />
+
+            <!-- Manual Refresh Pill Button (unlocked via DPAD_UP from category bar or MENU key) -->
+            <LinearLayout
+                android:id="@+id/live_tv_refresh"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/pill_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="12dp"
+                android:paddingEnd="14dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp"
+                android:clickable="true"
+                android:focusable="false"
+                android:focusableInTouchMode="false">
+
+                <ImageView
+                    android:id="@+id/live_tv_refresh_icon"
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:src="@drawable/ic_refresh"
+                    android:tint="#EEFFFFFF"
+                    android:importantForAccessibility="no" />
+
+                <TextView
+                    android:id="@+id/live_tv_refresh_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:text="Muat Ulang"
+                    android:textColor="#EEFFFFFF"
+                    android:textSize="12.5sp"
+                    android:fontFamily="sans-serif-medium" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/live_tv_time"
@@ -123,18 +159,51 @@
             android:layout_marginTop="12dp"
             android:layout_marginBottom="4dp" />
 
-        <!-- Channel Grid -->
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/live_tv_grid"
+        <!-- Channel Grid + Loading/Empty Overlay -->
+        <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1"
-            android:overScrollMode="never"
-            android:scrollbars="vertical"
-            android:fadeScrollbars="false"
-            android:clipToPadding="false"
-            android:paddingTop="8dp"
-            android:paddingBottom="12dp" />
+            android:layout_weight="1">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/live_tv_grid"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:overScrollMode="never"
+                android:scrollbars="vertical"
+                android:fadeScrollbars="false"
+                android:clipToPadding="false"
+                android:paddingTop="8dp"
+                android:paddingBottom="12dp" />
+
+            <LinearLayout
+                android:id="@+id/live_tv_empty_container"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:padding="24dp"
+                android:visibility="gone">
+
+                <ProgressBar
+                    android:id="@+id/live_tv_loading"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_marginBottom="12dp"
+                    android:indeterminate="true" />
+
+                <TextView
+                    android:id="@+id/live_tv_empty_text"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:text="Memuat daftar saluran..."
+                    android:textColor="#AAFFFFFF"
+                    android:textSize="14sp"
+                    android:fontFamily="sans-serif-medium" />
+            </LinearLayout>
+        </FrameLayout>
 
     </LinearLayout>
 

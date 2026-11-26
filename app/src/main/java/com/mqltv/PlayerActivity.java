@@ -21,10 +21,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import okhttp3.Call;
-import okhttp3.Request;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
-import org.json.JSONObject;
 
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
@@ -56,6 +52,26 @@ public class PlayerActivity extends FragmentActivity {
     @Nullable private DefaultTrackSelector trackSelector;
     private boolean visionPlusPlayback;
     private ChannelMixerAudioProcessor channelMixerAudioProcessor;
+    private boolean pausedByLifecycle = false;
+
+    @OptIn(markerClass = UnstableApi.class)
+    private void configureTrackSelectorForCurrentChannel(boolean clearTrackOverrides) {
+        if (trackSelector == null) return;
+        int quality = PlaybackPrefs.getVisionVideoQuality(this);
+        if (quality == PlayerQualityHelper.QUALITY_AUTO && !visionPlusPlayback) {
+            boolean limit480p = PlaybackPrefs.isExoLimit480p(this);
+            if (isProbablyEmulator() || android.os.Build.VERSION.SDK_INT <= 19 || limit480p) {
+                PlayerQualityHelper.apply(trackSelector, PlayerQualityHelper.QUALITY_480, clearTrackOverrides);
+                if (isProbablyEmulator() || android.os.Build.VERSION.SDK_INT <= 19) {
+                    trackSelector.setParameters(
+                            trackSelector.buildUponParameters().setForceLowestBitrate(true)
+                    );
+                }
+                return;
+            }
+        }
+        PlayerQualityHelper.apply(trackSelector, quality, clearTrackOverrides);
+    }
 
     private AlertDialog idleDialog;
     private CountDownTimer idleCountDownTimer;
@@ -372,24 +388,14 @@ public class PlayerActivity extends FragmentActivity {
 
         trackSelector = new DefaultTrackSelector(this);
         visionPlusPlayback = meta != null && meta.isActive();
-        if (visionPlusPlayback) {
-            PlayerQualityHelper.apply(trackSelector, PlaybackPrefs.getVisionVideoQuality(this));
-        } else {
-            boolean limit480p = PlaybackPrefs.isExoLimit480p(this);
-            if (isProbablyEmulator() || android.os.Build.VERSION.SDK_INT <= 19 || limit480p) {
-                trackSelector.setParameters(
-                        trackSelector.buildUponParameters()
-                                .setForceLowestBitrate(true)
-                                .setMaxVideoSize(854, 480)
-                );
-            }
-        }
+        configureTrackSelectorForCurrentChannel(true);
 
         channelMixerAudioProcessor = new ChannelMixerAudioProcessor();
         channelMixerAudioProcessor.setMode(PlaybackPrefs.getAudioChannelMode(this));
         channelMixerAudioProcessor.setListener(suggestedMode -> {
+            // Apply dual-mono Left channel only for the active channel session without
+            // overwriting the user's global SharedPreferences audio setting.
             channelMixerAudioProcessor.setMode(suggestedMode);
-            PlaybackPrefs.setAudioChannelMode(PlayerActivity.this, suggestedMode);
             Toast.makeText(PlayerActivity.this,
                     "Mendeteksi Dual Audio: Mengaktifkan Bahasa Indonesia otomatis",
                     Toast.LENGTH_LONG).show();
@@ -416,11 +422,11 @@ public class PlayerActivity extends FragmentActivity {
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER);
 
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-            // Optimized buffer tuning for live IPTV & 1GB RAM STBs:
-            // Fast start (1.2s) and capped maxBuffer (30s) to prevent OOM / GC stalls
+            // Balanced with LiveConfiguration targetOffsetMs (5s) so live streams do not
+            // perpetually starve minBufferMs and over-poll HLS/DASH manifests on 1GB RAM STBs
             .setBufferDurationsMs(
-                15_000,
-                30_000,
+                6_000,
+                25_000,
                 1_200,
                 2_500
             )
@@ -458,10 +464,7 @@ public class PlayerActivity extends FragmentActivity {
 
             @Override
             public void onTracksChanged(@NonNull androidx.media3.common.Tracks tracks) {
-                if (visionPlusPlayback && trackSelector != null) {
-                    PlayerQualityHelper.apply(trackSelector,
-                            PlaybackPrefs.getVisionVideoQuality(PlayerActivity.this));
-                }
+                configureTrackSelectorForCurrentChannel(false);
             }
 
             @Override
@@ -642,13 +645,21 @@ public class PlayerActivity extends FragmentActivity {
         if (!PlaybackAccessEnforcer.ensureAccessOrFinish(this, LoginActivity.DEST_LIVE_TV)) return;
         accessHandler.removeCallbacks(accessTick);
         accessHandler.post(accessTick);
+        if (pausedByLifecycle && player != null) {
+            pausedByLifecycle = false;
+            if (player.isCurrentMediaItemLive()) {
+                player.seekToDefaultPosition();
+            }
+            player.play();
+        }
     }
 
     @Override
     protected void onPause() {
         stopIdleTimer();
         accessHandler.removeCallbacks(accessTick);
-        if (player != null) {
+        if (player != null && player.getPlayWhenReady()) {
+            pausedByLifecycle = true;
             player.pause();
         }
         super.onPause();
@@ -770,75 +781,25 @@ public class PlayerActivity extends FragmentActivity {
 
         ZAP_EXECUTOR.execute(() -> {
             if (currentZapSeq != zapSequence) return;
-            try {
-                String baseUrl = AuthPrefs.getBaseUrl(PlayerActivity.this);
-                String token = AuthPrefs.getAccessToken(PlayerActivity.this);
-                String url = baseUrl + "/api/channels/" + targetId + "/stream";
-                Request req = new Request.Builder()
-                        .url(url)
-                        .header("User-Agent", "MQLTV/1.0")
-                        .header("Authorization", "Bearer " + token)
-                        .build();
-
-                Call call = NetworkClient.getClient().newCall(req);
-                activeZapCall = call;
-                try (Response resp = call.execute()) {
-                    ResponseBody body = resp.body();
-                    if (!resp.isSuccessful() || body == null) {
-                        int code = resp != null ? resp.code() : 0;
-                        String errorMsg = "Gagal memuat stream (HTTP " + code + ")";
-                        if (body != null) {
-                            try {
-                                JSONObject errObj = new JSONObject(body.string());
-                                String parsedErr = errObj.optString("error", "");
-                                if (!parsedErr.isEmpty()) errorMsg = parsedErr;
-                            } catch (Exception ignored) { }
-                        }
-                        final String finalErrorMsg = errorMsg;
-                        runOnUiThread(() -> {
-                            if (isFinishing() || currentZapSeq != zapSequence) return;
-                            isZapping = false;
-                            if (player != null) player.setVolume(1f);
-                            if ((code == 401 || code == 403) && finalErrorMsg.toLowerCase().contains("subscription tidak aktif")) {
-                                SubscriptionGuard.showExpired(PlayerActivity.this);
-                            } else {
-                                Toast.makeText(PlayerActivity.this, finalErrorMsg, Toast.LENGTH_LONG).show();
-                            }
-                        });
-                        return;
-                    }
-
-                    JSONObject json = new JSONObject(body.string());
-                    String streamUrl = json.optString("streamUrl", "");
-                    if (streamUrl.isEmpty()) {
-                        runOnUiThread(() -> {
-                            if (isFinishing() || currentZapSeq != zapSequence) return;
-                            isZapping = false;
-                            if (player != null) player.setVolume(1f);
-                            Toast.makeText(PlayerActivity.this, "Stream tidak tersedia", Toast.LENGTH_SHORT).show();
-                        });
-                        return;
-                    }
-
-                    JSONObject fakeMeta = new JSONObject();
-                    fakeMeta.put("drm_type", json.isNull("drmType") ? "" : json.optString("drmType", ""));
-                    fakeMeta.put("drm_key", json.isNull("drmKey") ? "" : json.optString("drmKey", ""));
-                    fakeMeta.put("user_agent", json.isNull("userAgent") ? "" : json.optString("userAgent", ""));
-                    fakeMeta.put("referer", json.isNull("referer") ? "" : json.optString("referer", ""));
-                    ChannelPlaybackMeta meta = ChannelPlaybackMeta.fromVisionPlusObject(fakeMeta);
-                    StreamInfoCache.put(targetId, streamUrl, meta);
-
-                    runOnUiThread(() -> applyResolvedChannelStream(channel, targetId, targetTitle, streamUrl, meta, currentZapSeq));
-                }
-            } catch (Exception e) {
-                if (activeZapCall != null && activeZapCall.isCanceled()) return;
+            Call call = ChannelStreamResolver.newStreamCall(PlayerActivity.this, targetId);
+            activeZapCall = call;
+            ChannelStreamResolver.Result result = ChannelStreamResolver.executeStreamCall(targetId, call);
+            if (result.canceled) return;
+            if (!result.success) {
                 runOnUiThread(() -> {
                     if (isFinishing() || currentZapSeq != zapSequence) return;
                     isZapping = false;
                     if (player != null) player.setVolume(1f);
-                    Toast.makeText(PlayerActivity.this, "Error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    if (result.subscriptionExpired) {
+                        SubscriptionGuard.showExpired(PlayerActivity.this);
+                    } else {
+                        Toast.makeText(PlayerActivity.this, result.errorMessage, Toast.LENGTH_LONG).show();
+                    }
                 });
+                return;
             }
+            runOnUiThread(() -> applyResolvedChannelStream(
+                    channel, targetId, targetTitle, result.streamUrl, result.meta, currentZapSeq));
         });
     }
 
@@ -849,13 +810,13 @@ public class PlayerActivity extends FragmentActivity {
 
         // Check if channel is Radio, or preferred player is MX Player or Native / VLC
         Class<?> target = PlayerIntents.getTargetPlayerActivity(PlayerActivity.this, meta);
-        boolean isRadio = channel.getGroupTitle() != null && channel.getGroupTitle().toLowerCase().contains("radio");
+        boolean isRadio = PlayerIntents.isRadioChannel(channel);
         boolean useMx = PlaybackPrefs.isUseMxPlayer(PlayerActivity.this) && (meta == null || !meta.requiresExoDrm());
 
         if (isRadio || useMx || target != PlayerActivity.class) {
             releasePlayer();
             Intent intent = isRadio
-                    ? PlayerIntents.createPlayIntent(PlayerActivity.this, channel.getId(), channel.getTitle(), streamUrl, meta)
+                    ? PlayerIntents.createRadioPlayIntent(PlayerActivity.this, channel, streamUrl, meta)
                     : PlayerIntents.createPreferredPlayIntent(PlayerActivity.this, channel.getId(), channel.getTitle(), streamUrl, meta);
             startActivity(intent);
             finish();
@@ -874,7 +835,7 @@ public class PlayerActivity extends FragmentActivity {
         getIntent().putExtra(Constants.EXTRA_CHANNEL_ID, targetId);
         getIntent().putExtra(Constants.EXTRA_TITLE, targetTitle);
         getIntent().putExtra(Constants.EXTRA_URL, streamUrl);
-        if (meta != null) meta.putInIntent(getIntent());
+        ChannelPlaybackMeta.putOrClearInIntent(getIntent(), meta);
 
         PresenceReporter.startPlayback(getApplicationContext(), targetTitle, streamUrl);
         if (loadingHelper != null) {
@@ -883,11 +844,10 @@ public class PlayerActivity extends FragmentActivity {
         }
 
         visionPlusPlayback = meta != null && meta.isActive();
-        if (visionPlusPlayback && trackSelector != null) {
-            PlayerQualityHelper.apply(trackSelector, PlaybackPrefs.getVisionVideoQuality(PlayerActivity.this));
-        }
+        configureTrackSelectorForCurrentChannel(true);
 
         if (channelMixerAudioProcessor != null) {
+            channelMixerAudioProcessor.setMode(PlaybackPrefs.getAudioChannelMode(PlayerActivity.this));
             channelMixerAudioProcessor.resetDetection();
         }
 

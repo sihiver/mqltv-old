@@ -37,6 +37,10 @@ public class LiveTvFragment extends Fragment {
 
     private static final String CAT_ALL = "__ALL__";
     private static final int MAX_EMPTY_RETRIES = 3;
+    private static final int GRID_SPAN_COUNT = 6;
+    private static final long DPAD_REPEAT_THROTTLE_MS = 150L;
+    private static final long FOCUS_RETRY_DELAY_MS = 45L;
+    private static final int MAX_FOCUS_RETRIES = 12;
 
     /** SharedPreferences used to sync the active tab label to PlayerChannelOverlayController. */
     static final String PREFS_LIVETV_SYNC  = "mqltv_livetv_sync";
@@ -75,6 +79,14 @@ public class LiveTvFragment extends Fragment {
     private boolean manualRefreshInFlight = false;
     private int emptyRetryCount = 0;
     private boolean initialFocusRequested = false;
+
+    // Deterministic focus & edge-pinned scroll state (matching commit c7fca332)
+    private int focusedGridPosition = RecyclerView.NO_POSITION;
+    private int pendingGridFocusPosition = RecyclerView.NO_POSITION;
+    private int gridFocusRetryCount = 0;
+    @Nullable private Runnable pendingGridFocusRunnable = null;
+    private long lastDirectionalNavAtMs = 0L;
+    private int lastDirectionalNavKey = KeyEvent.KEYCODE_UNKNOWN;
 
     private final List<String> categoryKeys = new ArrayList<>();
     private final List<String> categoryLabels = new ArrayList<>();
@@ -171,20 +183,33 @@ public class LiveTvFragment extends Fragment {
         categoryList.setAdapter(categoryAdapter);
 
         // Key handling on each category tab item.
+        categoryList.setItemAnimator(null);
         categoryList.addOnChildAttachStateChangeListener(new RecyclerView.OnChildAttachStateChangeListener() {
             @Override
             public void onChildViewAttachedToWindow(@NonNull View view) {
                 view.setOnKeyListener((cv, keyCode, event) -> {
                     if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+                    int repeat = event.getRepeatCount();
 
                     if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                        // Unlock and move focus up to the Header "Muat Ulang" pill button.
                         unlockAndFocusRefreshPill();
                         return true;
                     }
 
                     if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
                         focusGridFirstItemAndLockHeader();
+                        return true;
+                    }
+
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                        if (shouldThrottleDirectionalNav(keyCode, repeat, event.getEventTime())) return true;
+                        moveCategoryFocusByDelta(-1);
+                        return true;
+                    }
+
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                        if (shouldThrottleDirectionalNav(keyCode, repeat, event.getEventTime())) return true;
+                        moveCategoryFocusByDelta(1);
                         return true;
                     }
 
@@ -198,39 +223,36 @@ public class LiveTvFragment extends Fragment {
         });
 
         grid = v.findViewById(R.id.live_tv_grid);
-        GridLayoutManager glm = new GridLayoutManager(v.getContext(), 6);
+        GridLayoutManager glm = new GridLayoutManager(v.getContext(), GRID_SPAN_COUNT);
         grid.setLayoutManager(glm);
         grid.setHasFixedSize(false);
         grid.setItemViewCacheSize(24);
+        grid.setItemAnimator(null);
         grid.setClipToPadding(false);
+        grid.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        grid.setFocusable(true);
+        grid.setFocusableInTouchMode(true);
         grid.addItemDecoration(new GridSpacingItemDecoration(dpToPx(v), dpToPx(v), dpToPx(v)));
         grid.setPreserveFocusAfterLayout(true);
         gridAdapter = new LiveTvChannelGridAdapter();
+        gridAdapter.setFocusListener(pos -> {
+            focusedGridPosition = pos;
+            pendingGridFocusPosition = RecyclerView.NO_POSITION;
+            if (pendingGridFocusRunnable != null) {
+                mainHandler.removeCallbacks(pendingGridFocusRunnable);
+                pendingGridFocusRunnable = null;
+            }
+        });
         grid.setAdapter(gridAdapter);
+
+        final View.OnKeyListener gridDirectionalKeyListener = (v1, keyCode, event) ->
+                handleGridKeyEvent(keyCode, event);
+        grid.setOnKeyListener(gridDirectionalKeyListener);
 
         grid.addOnChildAttachStateChangeListener(new RecyclerView.OnChildAttachStateChangeListener() {
             @Override
             public void onChildViewAttachedToWindow(@NonNull View view) {
-                view.setOnKeyListener((v1, keyCode, event) -> {
-                    if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
-                    if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                        if (grid == null) return false;
-
-                        RecyclerView.LayoutManager lm = grid.getLayoutManager();
-                        int spanCount = 1;
-                        if (lm instanceof GridLayoutManager) {
-                            spanCount = Math.max(1, ((GridLayoutManager) lm).getSpanCount());
-                        }
-
-                        int pos = grid.getChildAdapterPosition(v1);
-                        if (pos != RecyclerView.NO_POSITION && pos < spanCount) {
-                            unlockAndFocusCategory();
-                            return true;
-                        }
-                        return false;
-                    }
-                    return false;
-                });
+                view.setOnKeyListener(gridDirectionalKeyListener);
             }
 
             @Override
@@ -299,20 +321,293 @@ public class LiveTvFragment extends Fragment {
 
     private void focusGridFirstItemAndLockHeader() {
         lockRefreshPill();
-        if (grid != null && grid.getLayoutManager() != null) {
-            grid.getLayoutManager().scrollToPosition(0);
+        lockCategoryFocus();
+        if (gridAdapter != null && gridAdapter.getItemCount() > 0) {
+            focusGridAdapterPosition(0);
         }
-        if (grid != null) {
-            grid.post(() -> {
-                if (grid == null) return;
-                View first = grid.getChildAt(0);
-                if (first != null) {
-                    first.requestFocus();
-                }
-                lockCategoryFocus();
-            });
+    }
+
+    private boolean shouldThrottleDirectionalNav(int key, int repeat, long eventTime) {
+        if (repeat <= 0) {
+            lastDirectionalNavKey = key;
+            lastDirectionalNavAtMs = eventTime;
+            return false;
+        }
+        if (key != lastDirectionalNavKey) {
+            lastDirectionalNavKey = key;
+            lastDirectionalNavAtMs = eventTime;
+            return false;
+        }
+        if (eventTime - lastDirectionalNavAtMs < DPAD_REPEAT_THROTTLE_MS) {
+            return true;
+        }
+        lastDirectionalNavAtMs = eventTime;
+        return false;
+    }
+
+    private void moveCategoryFocusByDelta(int delta) {
+        if (categoryList == null || categoryAdapter == null) return;
+        int count = categoryAdapter.getItemCount();
+        if (count <= 0) return;
+
+        View focused = getActivity() != null ? getActivity().getCurrentFocus() : null;
+        int current = RecyclerView.NO_POSITION;
+        if (focused != null) {
+            View itemView = categoryList.findContainingItemView(focused);
+            if (itemView != null) current = categoryList.getChildAdapterPosition(itemView);
+        }
+        if (current == RecyclerView.NO_POSITION) current = selectedCategoryPosition;
+        if (current < 0) current = 0;
+
+        int next = current + delta;
+        if (next < 0 || next >= count) return;
+
+        int stepPx = 0;
+        View refChild = (focused != null) ? categoryList.findContainingItemView(focused) : null;
+        if (refChild == null && categoryList.getChildCount() > 0) {
+            refChild = categoryList.getChildAt(0);
+        }
+        RecyclerView.LayoutManager lm = categoryList.getLayoutManager();
+        if (refChild != null && lm != null) {
+            stepPx = lm.getDecoratedMeasuredWidth(refChild);
+        }
+        if (stepPx <= 0) {
+            stepPx = Math.round(120f * getResources().getDisplayMetrics().density);
+        }
+
+        RecyclerView.ViewHolder vh = categoryList.findViewHolderForAdapterPosition(next);
+        if (vh == null) {
+            categoryList.scrollBy(delta > 0 ? stepPx : -stepPx, 0);
+            vh = categoryList.findViewHolderForAdapterPosition(next);
+        }
+
+        if (vh != null && vh.itemView != null) {
+            int itemLeft = lm != null ? lm.getDecoratedLeft(vh.itemView) : vh.itemView.getLeft();
+            int itemRight = lm != null ? lm.getDecoratedRight(vh.itemView) : vh.itemView.getRight();
+            int minLeft = categoryList.getPaddingLeft();
+            int maxRight = categoryList.getWidth() - categoryList.getPaddingRight();
+
+            if (itemLeft < minLeft) {
+                categoryList.scrollBy(itemLeft - minLeft, 0);
+            } else if (itemRight > maxRight) {
+                categoryList.scrollBy(itemRight - maxRight, 0);
+            }
+
+            if (vh.itemView.requestFocus()) {
+                return;
+            }
+        }
+
+        categoryList.scrollToPosition(next);
+        final int target = next;
+        categoryList.post(() -> {
+            if (categoryList == null) return;
+            RecyclerView.ViewHolder vh2 = categoryList.findViewHolderForAdapterPosition(target);
+            if (vh2 != null && vh2.itemView != null) vh2.itemView.requestFocus();
+        });
+    }
+
+    private boolean handleGridKeyEvent(int keyCode, KeyEvent event) {
+        if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+        if (keyCode != KeyEvent.KEYCODE_DPAD_UP
+                && keyCode != KeyEvent.KEYCODE_DPAD_DOWN
+                && keyCode != KeyEvent.KEYCODE_DPAD_LEFT
+                && keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) {
+            return false;
+        }
+        if (grid == null || gridAdapter == null) return false;
+
+        int count = gridAdapter.getItemCount();
+        if (count <= 0) return false;
+
+        if (shouldThrottleDirectionalNav(keyCode, event.getRepeatCount(), event.getEventTime())) {
+            return true;
+        }
+
+        View focused = getActivity() != null ? getActivity().getCurrentFocus() : null;
+        if (focused == grid) {
+            int startPos = (focusedGridPosition != RecyclerView.NO_POSITION && focusedGridPosition < count)
+                    ? focusedGridPosition : 0;
+            focusGridAdapterPosition(startPos);
+            return true;
+        }
+
+        int current = getGridAdapterPositionForView(focused);
+        if (current == RecyclerView.NO_POSITION) {
+            current = focusedGridPosition;
+        }
+        if (current == RecyclerView.NO_POSITION || current >= count) {
+            current = 0;
+        }
+
+        int spanCount = GRID_SPAN_COUNT;
+        RecyclerView.LayoutManager lm = grid.getLayoutManager();
+        if (lm instanceof GridLayoutManager) {
+            spanCount = Math.max(1, ((GridLayoutManager) lm).getSpanCount());
+        }
+
+        int next;
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+            if (current < spanCount) {
+                // Ensure top edge is flush before moving focus up to the category pills
+                grid.scrollToPosition(0);
+                unlockAndFocusCategory();
+                return true;
+            }
+            next = current - spanCount;
+        } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+            int curRow = current / spanCount;
+            int lastRow = (count - 1) / spanCount;
+            if (curRow >= lastRow) {
+                // Already on the bottom-most row: ensure it is fully scrolled into view and stay pinned
+                ensureGridItemFullyVisible(lm, current);
+                return true;
+            }
+            next = Math.min(current + spanCount, count - 1);
+        } else if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+            if (current % spanCount == 0) {
+                return true;
+            }
+            next = current - 1;
         } else {
-            lockCategoryFocus();
+            // DPAD_RIGHT
+            if (current % spanCount == spanCount - 1 || current + 1 >= count) {
+                return true;
+            }
+            next = current + 1;
+        }
+
+        moveGridFocusToTarget(lm, focused, current, next);
+        return true;
+    }
+
+    private void moveGridFocusToTarget(@Nullable RecyclerView.LayoutManager lm,
+                                       @Nullable View focused,
+                                       int current,
+                                       int next) {
+        if (grid == null) return;
+
+        int stepPx = 0;
+        View refChild = (focused != null) ? grid.findContainingItemView(focused) : null;
+        if (refChild == null && grid.getChildCount() > 0) {
+            refChild = grid.getChildAt(0);
+        }
+        if (refChild != null && lm != null) {
+            stepPx = lm.getDecoratedMeasuredHeight(refChild);
+        } else if (refChild != null) {
+            RecyclerView.LayoutParams lp = (RecyclerView.LayoutParams) refChild.getLayoutParams();
+            stepPx = refChild.getHeight() + (lp != null ? lp.topMargin + lp.bottomMargin : 0);
+        }
+        if (stepPx <= 0) {
+            stepPx = Math.round(160f * getResources().getDisplayMetrics().density);
+        }
+
+        RecyclerView.ViewHolder vh = grid.findViewHolderForAdapterPosition(next);
+        if (vh == null && next != current) {
+            grid.scrollBy(0, next > current ? stepPx : -stepPx);
+            vh = grid.findViewHolderForAdapterPosition(next);
+        }
+
+        if (vh != null && vh.itemView != null) {
+            alignGridItemWithinViewport(lm, vh.itemView);
+            if (vh.itemView.requestFocus()) {
+                focusedGridPosition = next;
+                pendingGridFocusPosition = RecyclerView.NO_POSITION;
+                if (pendingGridFocusRunnable != null) {
+                    mainHandler.removeCallbacks(pendingGridFocusRunnable);
+                    pendingGridFocusRunnable = null;
+                }
+                return;
+            }
+        }
+
+        focusGridAdapterPosition(next);
+    }
+
+    private void ensureGridItemFullyVisible(@Nullable RecyclerView.LayoutManager lm, int position) {
+        if (grid == null) return;
+        RecyclerView.ViewHolder vh = grid.findViewHolderForAdapterPosition(position);
+        if (vh != null && vh.itemView != null) {
+            alignGridItemWithinViewport(lm, vh.itemView);
+        }
+    }
+
+    private void alignGridItemWithinViewport(@Nullable RecyclerView.LayoutManager lm, @NonNull View itemView) {
+        if (grid == null) return;
+        int itemTop;
+        int itemBottom;
+        if (lm != null) {
+            itemTop = lm.getDecoratedTop(itemView);
+            itemBottom = lm.getDecoratedBottom(itemView);
+        } else {
+            RecyclerView.LayoutParams lp = (RecyclerView.LayoutParams) itemView.getLayoutParams();
+            int topMargin = lp != null ? lp.topMargin : 0;
+            int bottomMargin = lp != null ? lp.bottomMargin : 0;
+            itemTop = itemView.getTop() - topMargin;
+            itemBottom = itemView.getBottom() + bottomMargin;
+        }
+        int minTop = grid.getPaddingTop();
+        int maxBottom = grid.getHeight() - grid.getPaddingBottom();
+
+        if (itemTop < minTop) {
+            grid.scrollBy(0, itemTop - minTop);
+        } else if (itemBottom > maxBottom) {
+            grid.scrollBy(0, itemBottom - maxBottom);
+        }
+    }
+
+    private int getGridAdapterPositionForView(@Nullable View v) {
+        if (grid == null || v == null) return RecyclerView.NO_POSITION;
+        View itemView = grid.findContainingItemView(v);
+        if (itemView == null) return RecyclerView.NO_POSITION;
+        return grid.getChildAdapterPosition(itemView);
+    }
+
+    private void focusGridAdapterPosition(int target) {
+        if (grid == null || gridAdapter == null) return;
+        int count = gridAdapter.getItemCount();
+        if (count <= 0) return;
+
+        if (target < 0) target = 0;
+        if (target >= count) target = count - 1;
+
+        if (pendingGridFocusRunnable != null) {
+            mainHandler.removeCallbacks(pendingGridFocusRunnable);
+            pendingGridFocusRunnable = null;
+        }
+
+        pendingGridFocusPosition = target;
+        focusedGridPosition = target;
+        gridFocusRetryCount = 0;
+
+        grid.scrollToPosition(target);
+        final int pos = target;
+        grid.post(() -> requestGridFocusForPosition(pos));
+    }
+
+    private void requestGridFocusForPosition(int pos) {
+        if (grid == null || pos != pendingGridFocusPosition) return;
+
+        RecyclerView.ViewHolder vh = grid.findViewHolderForAdapterPosition(pos);
+        if (vh != null && vh.itemView != null) {
+            alignGridItemWithinViewport(grid.getLayoutManager(), vh.itemView);
+            if (vh.itemView.requestFocus()) {
+                gridFocusRetryCount = 0;
+                pendingGridFocusPosition = RecyclerView.NO_POSITION;
+                pendingGridFocusRunnable = null;
+                return;
+            }
+        }
+
+        if (gridFocusRetryCount < MAX_FOCUS_RETRIES) {
+            gridFocusRetryCount++;
+            grid.scrollToPosition(pos);
+            pendingGridFocusRunnable = () -> requestGridFocusForPosition(pos);
+            mainHandler.postDelayed(pendingGridFocusRunnable, FOCUS_RETRY_DELAY_MS);
+        } else {
+            gridFocusRetryCount = 0;
+            pendingGridFocusPosition = RecyclerView.NO_POSITION;
+            pendingGridFocusRunnable = null;
         }
     }
 
@@ -479,14 +774,7 @@ public class LiveTvFragment extends Fragment {
             // Request initial focus into the grid only once when first populated
             if (!initialFocusRequested && grid != null) {
                 initialFocusRequested = true;
-                grid.post(() -> {
-                    if (grid != null && grid.getChildCount() > 0 && !grid.hasFocus()
-                            && (categoryList == null || !categoryList.hasFocus())
-                            && (refreshBtn == null || !refreshBtn.hasFocus())) {
-                        View first = grid.getChildAt(0);
-                        if (first != null) first.requestFocus();
-                    }
-                });
+                focusGridAdapterPosition(0);
             }
         });
     }
@@ -504,6 +792,7 @@ public class LiveTvFragment extends Fragment {
     @SuppressLint("SetTextI18n")
     private void applyCategory(Context context, int position) {
         if (position < 0 || position >= categoryKeys.size()) return;
+        int prevCategoryPos = selectedCategoryPosition;
         if (categoryAdapter != null) categoryAdapter.setSelected(position);
         selectedCategoryPosition = position;
 
@@ -564,7 +853,17 @@ public class LiveTvFragment extends Fragment {
         if (countText != null) {
             countText.setText("· " + out.size() + " Saluran");
         }
+        boolean categoryChanged = (position != prevCategoryPos);
         if (gridAdapter != null) gridAdapter.submit(out);
+        if (categoryChanged && grid != null) {
+            focusedGridPosition = 0;
+            pendingGridFocusPosition = RecyclerView.NO_POSITION;
+            if (pendingGridFocusRunnable != null) {
+                mainHandler.removeCallbacks(pendingGridFocusRunnable);
+                pendingGridFocusRunnable = null;
+            }
+            grid.scrollToPosition(0);
+        }
     }
 
     private void lockCategoryFocus() {
@@ -710,6 +1009,10 @@ public class LiveTvFragment extends Fragment {
         PlaylistRepository.removeListener(playlistListener);
         mainHandler.removeCallbacks(timeTicker);
         mainHandler.removeCallbacks(emptyRetryRunnable);
+        if (pendingGridFocusRunnable != null) {
+            mainHandler.removeCallbacks(pendingGridFocusRunnable);
+            pendingGridFocusRunnable = null;
+        }
         title = null;
         countText = null;
         time = null;

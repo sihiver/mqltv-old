@@ -43,7 +43,16 @@ public final class LiveTvChannelGridAdapter extends RecyclerView.Adapter<LiveTvC
         }
     };
 
+    public interface FocusListener {
+        void onItemFocused(int position);
+    }
+
     private final List<Channel> items = new ArrayList<>();
+    private FocusListener focusListener;
+
+    public void setFocusListener(FocusListener focusListener) {
+        this.focusListener = focusListener;
+    }
 
     @SuppressLint("NotifyDataSetChanged")
     public void submit(List<Channel> channels) {
@@ -96,6 +105,12 @@ public final class LiveTvChannelGridAdapter extends RecyclerView.Adapter<LiveTvC
             float s = hasFocus ? 1.05f : 1.0f;
             v.animate().scaleX(s).scaleY(s).setDuration(120).start();
             v.setActivated(hasFocus);
+            if (hasFocus && focusListener != null) {
+                int livePos = holder.getBindingAdapterPosition();
+                if (livePos != RecyclerView.NO_POSITION) {
+                    focusListener.onItemFocused(livePos);
+                }
+            }
         });
     }
 

@@ -1,11 +1,13 @@
 package com.mqltv;
 
 import android.content.Context;
+import android.graphics.PixelFormat;
 import android.graphics.SurfaceTexture;
 import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
 import android.opengl.Matrix;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
@@ -58,8 +60,15 @@ public final class DeinterlaceGlVideoView extends GLSurfaceView {
     public DeinterlaceGlVideoView(Context context, @Nullable AttributeSet attrs) {
         super(context, attrs);
         setEGLContextClientVersion(2);
-        // RGBX_8888 without depth/stencil — matches HWC_BLENDING_NONE fast path on HiSilicon.
-        setEGLConfigChooser(false);
+        if (Build.VERSION.SDK_INT <= 17) {
+            // Android 4.2 (API 17) GLSurfaceView defaults to 16-bit RGB_565 (5-6-5) without dithering,
+            // which causes severe green/magenta rainbow contour banding on skin tones and gradients.
+            setEGLConfigChooser(8, 8, 8, 8, 0, 0);
+            getHolder().setFormat(PixelFormat.RGBA_8888);
+        } else {
+            // Android 4.3+ SimpleEGLConfigChooser(false) selects 24/32-bit RGBX_8888 (HWC_BLENDING_NONE).
+            setEGLConfigChooser(false);
+        }
         setPreserveEGLContextOnPause(true);
 
         renderer = new VideoRenderer(this);

@@ -407,6 +407,65 @@ public class PlayerActivity extends FragmentActivity {
 
         DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this) {
             @Override
+            protected void buildVideoRenderers(
+                    android.content.Context context,
+                    int extensionRendererMode,
+                    androidx.media3.exoplayer.mediacodec.MediaCodecSelector mediaCodecSelector,
+                    boolean enableDecoderFallback,
+                    Handler eventHandler,
+                    androidx.media3.exoplayer.video.VideoRendererEventListener eventListener,
+                    long allowedVideoJoiningTimeMs,
+                    java.util.ArrayList<androidx.media3.exoplayer.Renderer> out) {
+                if (android.os.Build.VERSION.SDK_INT < 18 || DeviceQuirks.isHuaweiEc6108v8()) {
+                    // On Android 4.2 (API 17, e.g. Huawei EC6108V8 / Hi3719C), Media3 sets
+                    // codecNeedsFlushWorkaround=true for all codecs on SDK < 18, which destroys and
+                    // recreates OMX.hisi.video.decoder (~250ms stall) on every keyframe drop/flush
+                    // instead of calling fast native omx_flush_port. Clear that flag for OMX.hisi.*.
+                    androidx.media3.exoplayer.video.MediaCodecVideoRenderer videoRenderer =
+                            new androidx.media3.exoplayer.video.MediaCodecVideoRenderer(
+                                    context,
+                                    getCodecAdapterFactory(),
+                                    mediaCodecSelector,
+                                    allowedVideoJoiningTimeMs,
+                                    enableDecoderFallback,
+                                    eventHandler,
+                                    eventListener,
+                                    MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY) {
+                                @Override
+                                protected void onCodecInitialized(
+                                        String name,
+                                        androidx.media3.exoplayer.mediacodec.MediaCodecAdapter.Configuration configuration,
+                                        long initializedTimestampMs,
+                                        long initializationDurationMs) {
+                                    super.onCodecInitialized(name, configuration, initializedTimestampMs, initializationDurationMs);
+                                    if (name != null && name.startsWith("OMX.hisi.")) {
+                                        try {
+                                            java.lang.reflect.Field f =
+                                                    MediaCodecRenderer.class.getDeclaredField("codecNeedsFlushWorkaround");
+                                            f.setAccessible(true);
+                                            f.setBoolean(this, false);
+                                            android.util.Log.i("PlayerActivity", "Cleared codecNeedsFlushWorkaround for " + name);
+                                        } catch (Throwable t) {
+                                            android.util.Log.w("PlayerActivity", "Could not clear codecNeedsFlushWorkaround", t);
+                                        }
+                                    }
+                                }
+                            };
+                    out.add(videoRenderer);
+                    return;
+                }
+                super.buildVideoRenderers(
+                        context,
+                        extensionRendererMode,
+                        mediaCodecSelector,
+                        enableDecoderFallback,
+                        eventHandler,
+                        eventListener,
+                        allowedVideoJoiningTimeMs,
+                        out);
+            }
+
+            @Override
             @Nullable
             protected androidx.media3.exoplayer.audio.AudioSink buildAudioSink(
                     android.content.Context context,

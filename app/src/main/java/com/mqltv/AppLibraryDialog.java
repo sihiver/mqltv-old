@@ -472,7 +472,9 @@ public final class AppLibraryDialog {
 
             // Icon / Banner
             if (entry.banner != null) {
-                holder.banner.setImageDrawable(entry.banner);
+                holder.banner.setScaleType(ImageView.ScaleType.FIT_XY);
+                holder.banner.setImageDrawable(RoundedBannerDrawable.wrapDrawable(
+                        entry.banner, radius, Math.round(1 * density), 0x22FFFFFF));
                 holder.banner.setVisibility(View.VISIBLE);
                 holder.icon.setVisibility(View.GONE);
             } else {

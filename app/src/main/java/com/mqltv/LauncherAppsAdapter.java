@@ -339,6 +339,10 @@ public class LauncherAppsAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
         if (holder.icon != null) holder.icon.setContentDescription(e.label);
         if (holder.title != null) holder.title.setText(e.label);
 
+        int bannerRadiusPx = dp(ctx, 16);
+        int bannerStrokePx = dp(ctx, 1);
+        int bannerStrokeColor = 0x30FFFFFF;
+
         if (isRow1) {
             // Row 1: Title besar di atas, tanpa bottom title
             if (holder.bottomTitle != null) {
@@ -350,20 +354,29 @@ public class LauncherAppsAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
 
             if (e.isLiveTv) {
                 if (holder.banner != null) {
-                    holder.banner.setImageResource(R.drawable.mqltv_banner);
+                    holder.banner.setScaleType(ImageView.ScaleType.FIT_XY);
+                    Drawable roundedMql = RoundedBannerDrawable.fromResource(
+                            ctx, R.drawable.mqltv_banner, bannerRadiusPx, bannerStrokePx, bannerStrokeColor);
+                    if (roundedMql != null) {
+                        holder.banner.setImageDrawable(roundedMql);
+                    } else {
+                        holder.banner.setImageResource(R.drawable.mqltv_banner);
+                    }
                     holder.banner.setVisibility(View.VISIBLE);
                 }
                 if (holder.contentGroup != null) {
                     holder.contentGroup.setVisibility(View.GONE);
                 }
-                targetCard.setBackground(createTileBackground(ctx, 0xFF0A111E));
+                targetCard.setBackground(null);
             } else if (e.banner != null) {
                 if (holder.banner != null) {
-                    holder.banner.setImageDrawable(e.banner);
+                    holder.banner.setScaleType(ImageView.ScaleType.FIT_XY);
+                    holder.banner.setImageDrawable(RoundedBannerDrawable.wrapDrawable(
+                            e.banner, bannerRadiusPx, bannerStrokePx, bannerStrokeColor));
                     holder.banner.setVisibility(View.VISIBLE);
                 }
                 if (holder.contentGroup != null) holder.contentGroup.setVisibility(View.GONE);
-                targetCard.setBackground(createTileBackground(ctx, 0xFF2A2E35));
+                targetCard.setBackground(null);
             } else {
                 if (holder.banner != null) holder.banner.setVisibility(View.GONE);
                 if (holder.contentGroup != null) holder.contentGroup.setVisibility(View.VISIBLE);
@@ -402,17 +415,26 @@ public class LauncherAppsAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
             } else if (e.isLiveTv) {
                 if (holder.centerIcon != null) holder.centerIcon.setVisibility(View.GONE);
                 if (holder.banner != null) {
-                    holder.banner.setImageResource(R.drawable.mqltv_banner);
+                    holder.banner.setScaleType(ImageView.ScaleType.FIT_XY);
+                    Drawable roundedMql = RoundedBannerDrawable.fromResource(
+                            ctx, R.drawable.mqltv_banner, bannerRadiusPx, bannerStrokePx, bannerStrokeColor);
+                    if (roundedMql != null) {
+                        holder.banner.setImageDrawable(roundedMql);
+                    } else {
+                        holder.banner.setImageResource(R.drawable.mqltv_banner);
+                    }
                     holder.banner.setVisibility(View.VISIBLE);
                 }
-                targetCard.setBackground(createTileBackground(ctx, 0xFF0A111E));
+                targetCard.setBackground(null);
             } else if (e.banner != null) {
                 if (holder.centerIcon != null) holder.centerIcon.setVisibility(View.GONE);
                 if (holder.banner != null) {
-                    holder.banner.setImageDrawable(e.banner);
+                    holder.banner.setScaleType(ImageView.ScaleType.FIT_XY);
+                    holder.banner.setImageDrawable(RoundedBannerDrawable.wrapDrawable(
+                            e.banner, bannerRadiusPx, bannerStrokePx, bannerStrokeColor));
                     holder.banner.setVisibility(View.VISIBLE);
                 }
-                targetCard.setBackground(createTileBackground(ctx, 0xFF2A2E35));
+                targetCard.setBackground(null);
             } else {
                 if (holder.banner != null) holder.banner.setVisibility(View.GONE);
                 if (holder.centerIcon != null) {
@@ -547,7 +569,7 @@ public class LauncherAppsAdapter extends RecyclerView.Adapter<RecyclerView.ViewH
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                final int radius = dp(itemView.getContext(), 14);
+                final int radius = dp(itemView.getContext(), 16);
                 ViewOutlineProvider roundOutline = new ViewOutlineProvider() {
                     @Override
                     public void getOutline(View view, Outline outline) {

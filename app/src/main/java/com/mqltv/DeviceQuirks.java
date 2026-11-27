@@ -7,6 +7,12 @@ import java.util.Locale;
 public final class DeviceQuirks {
     private DeviceQuirks() {}
 
+    public static boolean isHuaweiEc6108v8() {
+        final String model = Build.MODEL != null ? Build.MODEL.toUpperCase(Locale.US) : "";
+        final String device = Build.DEVICE != null ? Build.DEVICE.toUpperCase(Locale.US) : "";
+        return model.contains("EC6108V8") || device.contains("HI3719");
+    }
+
     public static boolean isHuaweiEc6108v9() {
         String model = Build.MODEL;
         String manufacturer = Build.MANUFACTURER;

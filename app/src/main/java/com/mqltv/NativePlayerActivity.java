@@ -639,12 +639,15 @@ public class NativePlayerActivity extends Activity {
     }
 
     // HiSilicon HiMediaPlayer invoke command IDs (verified from libhiplayer_adapter.so):
-    // 5306 = CMD_SET_BUFFER_SIZE_CONFIG (KB: total, start, enough, timeoutMs)
-    // 5308 = CMD_SET_BUFFER_TIME_CONFIG (ms: total, start, enough, timeoutMs)
-    // 5316 = CMD_SET_BUFFER_UNDERRUN (0 = disable underrun pause for real-time live streams)
-    private static final int HISI_CMD_SET_BUFFER_SIZE_CONFIG = 5306;
-    private static final int HISI_CMD_SET_BUFFER_TIME_CONFIG = 5308;
-    private static final int HISI_CMD_SET_BUFFER_UNDERRUN = 5316;
+    // - Android 4.4+ (HiSTBAndroidV500R002/V600, e.g. EC6108V9): 5306 (size KB), 5308 (time ms), 5316 (underrun)
+    // - Android 4.2  (HiSTBAndroidV500R001,      e.g. EC6108V8):  306 (size KB),  308 (time ms),  316 (underrun)
+    private static final int HISI_V2_CMD_SET_BUFFER_SIZE_CONFIG = 5306;
+    private static final int HISI_V2_CMD_SET_BUFFER_TIME_CONFIG = 5308;
+    private static final int HISI_V2_CMD_SET_BUFFER_UNDERRUN = 5316;
+
+    private static final int HISI_V1_CMD_SET_BUFFER_SIZE_CONFIG = 306;
+    private static final int HISI_V1_CMD_SET_BUFFER_TIME_CONFIG = 308;
+    private static final int HISI_V1_CMD_SET_BUFFER_UNDERRUN = 316;
 
     private static Boolean cachedHasHiSiliconMsp = null;
 
@@ -661,14 +664,14 @@ public class NativePlayerActivity extends Activity {
         return detected;
     }
 
-    private static void invokeHiPlayerCommand(MediaPlayer mp, java.lang.reflect.Method newRequest,
-                                              java.lang.reflect.Method invoke, int cmd, int... args) {
+    private static boolean invokeHiPlayerCommand(MediaPlayer mp, java.lang.reflect.Method newRequest,
+                                                 java.lang.reflect.Method invoke, int cmd, int... args) {
         Parcel req = null;
         Parcel reply = null;
         try {
             req = (Parcel) newRequest.invoke(mp);
             reply = Parcel.obtain();
-            if (req == null) return;
+            if (req == null) return false;
             req.writeInt(cmd);
             for (int a : args) {
                 req.writeInt(a);
@@ -676,8 +679,10 @@ public class NativePlayerActivity extends Activity {
             invoke.invoke(mp, req, reply);
             int res = reply.dataAvail() >= 4 ? reply.readInt() : 0;
             Log.i(TAG, "HiPlayer invoke cmd=" + cmd + " ret=" + res);
+            return res == 0;
         } catch (Throwable t) {
-            Log.w(TAG, "HiPlayer invoke cmd=" + cmd + " failed: " + t.getMessage());
+            Log.d(TAG, "HiPlayer invoke cmd=" + cmd + " unsupported/failed: " + t.getMessage());
+            return false;
         } finally {
             if (req != null) {
                 try { req.recycle(); } catch (Throwable ignored) {}
@@ -688,18 +693,32 @@ public class NativePlayerActivity extends Activity {
         }
     }
 
+    private static void invokeHiPlayerCommandCompat(MediaPlayer mp, java.lang.reflect.Method newRequest,
+                                                    java.lang.reflect.Method invoke,
+                                                    int v2Cmd, int v1Cmd, int... args) {
+        // Android 4.2 (SDK <= 17, e.g. EC6108V8) uses 3xx IDs; Android 4.4+ (EC6108V9) uses 53xx IDs.
+        int primary = Build.VERSION.SDK_INT <= 17 ? v1Cmd : v2Cmd;
+        int secondary = Build.VERSION.SDK_INT <= 17 ? v2Cmd : v1Cmd;
+        if (!invokeHiPlayerCommand(mp, newRequest, invoke, primary, args)) {
+            invokeHiPlayerCommand(mp, newRequest, invoke, secondary, args);
+        }
+    }
+
     private void applyHiSiliconLiveBufferConfig(MediaPlayer mp) {
         if (mp == null || !isHiSiliconMspDevice()) return;
         try {
             java.lang.reflect.Method newRequest = MediaPlayer.class.getMethod("newRequest");
             java.lang.reflect.Method invoke = MediaPlayer.class.getMethod("invoke", Parcel.class, Parcel.class);
-            // 1. Disable post-preroll underrun avplay pause (same as HiPlayer's UDP/RTP live mode)
-            //    so raw live MPEG-TS streams (duration=0) don't freeze for seconds after frame 1.
-            invokeHiPlayerCommand(mp, newRequest, invoke, HISI_CMD_SET_BUFFER_UNDERRUN, 0);
-            // 2. Switch buffer thresholds to low-latency byte-size mode (KB):
-            //    Total=8192 KB, EventStart=64 KB, EventEnough=256 KB, TimeOut=15000 ms.
-            invokeHiPlayerCommand(mp, newRequest, invoke, HISI_CMD_SET_BUFFER_SIZE_CONFIG,
-                    8192, 64, 256, 15000);
+            // 1. Switch buffer thresholds to byte-size mode (KB): Total=8192 KB, Start=128 KB,
+            //    Enough=512 KB, TimeOut=15000 ms (avoids broken MPEG-TS duration=0 / audio-only bps math).
+            invokeHiPlayerCommandCompat(mp, newRequest, invoke,
+                    HISI_V2_CMD_SET_BUFFER_SIZE_CONFIG, HISI_V1_CMD_SET_BUFFER_SIZE_CONFIG,
+                    8192, 128, 512, 15000);
+            // 2. Disable post-preroll underrun avplay pause AFTER buffer config so live streams
+            //    never pause avplay at playtime=3s waiting for a 5s-12s VOD buffer.
+            invokeHiPlayerCommandCompat(mp, newRequest, invoke,
+                    HISI_V2_CMD_SET_BUFFER_UNDERRUN, HISI_V1_CMD_SET_BUFFER_UNDERRUN,
+                    0);
         } catch (Throwable t) {
             Log.w(TAG, "HiPlayer live buffer config unavailable: " + t.getMessage());
         }

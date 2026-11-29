@@ -454,7 +454,7 @@ public class NativePlayerActivity extends Activity {
             if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
                 mediaPlayer.setVolume(0.3f, 0.3f);
             } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN && !audioMuted) {
-                mediaPlayer.setVolume(1f, 1f);
+                applyNativeAudioChannelBalance(mediaPlayer);
             }
         } catch (Throwable ignored) {}
     };
@@ -634,14 +634,33 @@ public class NativePlayerActivity extends Activity {
         }
     }
 
+    private void applyNativeAudioChannelBalance(@Nullable MediaPlayer mp) {
+        if (mp == null) return;
+        try {
+            int mode = PlaybackPrefs.getAudioChannelMode(this);
+            if (mode == ChannelMixerAudioProcessor.MODE_LEFT_ONLY) {
+                mp.setVolume(1f, 0f);
+            } else if (mode == ChannelMixerAudioProcessor.MODE_RIGHT_ONLY) {
+                mp.setVolume(0f, 1f);
+            } else {
+                mp.setVolume(1f, 1f);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "applyNativeAudioChannelBalance failed", t);
+        }
+    }
+
     private void setMuted(boolean muted) {
         MediaPlayer mp = mediaPlayer;
         if (mp == null) return;
         if (audioMuted == muted) return;
         audioMuted = muted;
         try {
-            float vol = muted ? 0f : 1f;
-            mp.setVolume(vol, vol);
+            if (muted) {
+                mp.setVolume(0f, 0f);
+            } else {
+                mp.setVolume(1f, 1f);
+            }
         } catch (Throwable t) {
             Log.w(TAG, "setVolume failed", t);
         }
@@ -895,36 +914,40 @@ public class NativePlayerActivity extends Activity {
         if (mp == null || !prepared) return;
         try {
             MediaPlayer.TrackInfo[] infos = mp.getTrackInfo();
-            if (infos == null || infos.length == 0) {
-                Toast.makeText(this, "Info track audio tidak tersedia", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            java.util.List<Integer> audioIndices = new java.util.ArrayList<>();
-            java.util.List<String> audioLabels = new java.util.ArrayList<>();
-            for (int i = 0; i < infos.length; i++) {
-                MediaPlayer.TrackInfo ti = infos[i];
-                if (ti != null && ti.getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
-                    audioIndices.add(i);
-                    String lang = ti.getLanguage();
-                    if (lang != null && !lang.trim().isEmpty() && !"und".equalsIgnoreCase(lang.trim())) {
-                        audioLabels.add("Track " + audioIndices.size() + " (" + lang.trim().toUpperCase(java.util.Locale.US) + ")");
-                    } else {
-                        audioLabels.add("Track " + audioIndices.size());
+            if (infos != null && infos.length > 0) {
+                java.util.List<Integer> audioIndices = new java.util.ArrayList<>();
+                java.util.List<String> audioLabels = new java.util.ArrayList<>();
+                for (int i = 0; i < infos.length; i++) {
+                    MediaPlayer.TrackInfo ti = infos[i];
+                    if (ti != null && ti.getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
+                        audioIndices.add(i);
+                        String lang = ti.getLanguage();
+                        if (lang != null && !lang.trim().isEmpty() && !"und".equalsIgnoreCase(lang.trim())) {
+                            audioLabels.add("Track " + audioIndices.size() + " (" + lang.trim().toUpperCase(java.util.Locale.US) + ")");
+                        } else {
+                            audioLabels.add("Track " + audioIndices.size());
+                        }
                     }
                 }
+                if (audioIndices.size() > 1) {
+                    selectedAudioTrackOrder = (selectedAudioTrackOrder + 1) % audioIndices.size();
+                    int targetIdx = audioIndices.get(selectedAudioTrackOrder);
+                    mp.selectTrack(targetIdx);
+                    Toast.makeText(this, "Audio Track: " + audioLabels.get(selectedAudioTrackOrder), Toast.LENGTH_SHORT).show();
+                    return;
+                }
             }
-            if (audioIndices.size() <= 1) {
-                Toast.makeText(this, "Hanya 1 track audio tersedia", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            selectedAudioTrackOrder = (selectedAudioTrackOrder + 1) % audioIndices.size();
-            int targetIdx = audioIndices.get(selectedAudioTrackOrder);
-            mp.selectTrack(targetIdx);
-            Toast.makeText(this, "Audio: " + audioLabels.get(selectedAudioTrackOrder), Toast.LENGTH_SHORT).show();
         } catch (Throwable t) {
-            Log.w(TAG, "toggleNativeAudioTrack failed", t);
-            Toast.makeText(this, "Gagal mengganti track audio", Toast.LENGTH_SHORT).show();
+            Log.w(TAG, "Discrete track switch unsupported, falling back to L/R balance", t);
         }
+
+        int curMode = PlaybackPrefs.getAudioChannelMode(this);
+        int newMode = PlaybackPrefs.nextAudioChannelMode(curMode);
+        PlaybackPrefs.setAudioChannelMode(this, newMode);
+        if (!audioMuted) {
+            applyNativeAudioChannelBalance(mp);
+        }
+        Toast.makeText(this, PlaybackPrefs.getAudioChannelModeLabel(newMode), Toast.LENGTH_SHORT).show();
     }
 
     private void releasePlayer() {
@@ -990,11 +1013,6 @@ public class NativePlayerActivity extends Activity {
                     channelOverlay.zapPrevChannel();
                     return true;
                 }
-            } else if (keyCode == KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK
-                    || keyCode == KeyEvent.KEYCODE_MENU
-                    || keyCode == KeyEvent.KEYCODE_PROG_RED) {
-                toggleNativeAudioTrack();
-                return true;
             } else if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_SPACE) {
                 togglePlayPause();
                 return true;

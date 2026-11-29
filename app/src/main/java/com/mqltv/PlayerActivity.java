@@ -227,10 +227,10 @@ public class PlayerActivity extends FragmentActivity {
                     channelOverlay.zapPrevChannel();
                     return true;
                 }
-            } else if (keyCode == android.view.KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK
-                    || keyCode == android.view.KeyEvent.KEYCODE_MENU
-                    || keyCode == android.view.KeyEvent.KEYCODE_PROG_RED) {
-                toggleAudioChannelMode();
+            } else if (PlaybackPrefs.isAudioLrKey(event)) {
+                if (event.getRepeatCount() == 0) {
+                    toggleAudioChannelMode();
+                }
                 return true;
             }
         }

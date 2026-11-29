@@ -208,12 +208,70 @@ public final class PlaybackPrefs {
 
     public static final String PREF_AUDIO_CHANNEL_MODE = "pref_audio_channel_mode";
 
+    // Linux input-event-codes.h raw scancodes for STB L/R / Audio / Language buttons
+    private static final int SCANCODE_KEY_LANGUAGE = 368;
+    private static final int SCANCODE_KEY_AUDIO = 392;
+
+    // Vendor STB keycodes (Huawei HiSilicon EC6108V8/V9 & ZTE B760H/B860H IPTV L/R keys)
+    private static final int KEYCODE_HUAWEI_SOUND_CHANNEL = 1108;
+    private static final int KEYCODE_HUAWEI_AUDIO_TRACK = 1109;
+    private static final int KEYCODE_ZTE_LR = 1187;
+
     public static int getAudioChannelMode(Context context) {
         return sp(context).getInt(PREF_AUDIO_CHANNEL_MODE, ChannelMixerAudioProcessor.MODE_STEREO);
     }
 
     public static void setAudioChannelMode(Context context, int mode) {
         sp(context).edit().putInt(PREF_AUDIO_CHANNEL_MODE, mode).apply();
+    }
+
+    public static int nextAudioChannelMode(int currentMode) {
+        if (currentMode == ChannelMixerAudioProcessor.MODE_STEREO) {
+            return ChannelMixerAudioProcessor.MODE_LEFT_ONLY;
+        }
+        if (currentMode == ChannelMixerAudioProcessor.MODE_LEFT_ONLY) {
+            return ChannelMixerAudioProcessor.MODE_RIGHT_ONLY;
+        }
+        return ChannelMixerAudioProcessor.MODE_STEREO;
+    }
+
+    public static String getAudioChannelModeLabel(int mode) {
+        if (mode == ChannelMixerAudioProcessor.MODE_LEFT_ONLY) {
+            return "Audio: Kiri (Bahasa Indonesia)";
+        }
+        if (mode == ChannelMixerAudioProcessor.MODE_RIGHT_ONLY) {
+            return "Audio: Kanan (Bahasa Inggris / Original)";
+        }
+        return "Audio: Stereo (Semua Bunyi)";
+    }
+
+    /**
+     * Detects the physical "L/R" (Left/Right Audio / Audio Track) button across Android TV,
+     * ZTE B760H/B860H (aml_keypad.kl / fb04), Huawei EC6108V8/V9, and Fiberhome STB remotes.
+     */
+    public static boolean isAudioLrKey(android.view.KeyEvent event) {
+        if (event == null) return false;
+        int scanCode = event.getScanCode();
+        if (scanCode == SCANCODE_KEY_AUDIO || scanCode == SCANCODE_KEY_LANGUAGE) {
+            return true;
+        }
+        switch (event.getKeyCode()) {
+            case android.view.KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK:
+            case android.view.KeyEvent.KEYCODE_TV_AUDIO_DESCRIPTION:
+            case android.view.KeyEvent.KEYCODE_LANGUAGE_SWITCH:
+            case android.view.KeyEvent.KEYCODE_SWITCH_CHARSET:
+            case android.view.KeyEvent.KEYCODE_MUSIC:
+            case android.view.KeyEvent.KEYCODE_F9:
+            case android.view.KeyEvent.KEYCODE_F10:
+            case android.view.KeyEvent.KEYCODE_PROG_RED:
+            case android.view.KeyEvent.KEYCODE_MENU:
+            case KEYCODE_HUAWEI_SOUND_CHANNEL:
+            case KEYCODE_HUAWEI_AUDIO_TRACK:
+            case KEYCODE_ZTE_LR:
+                return true;
+            default:
+                return false;
+        }
     }
 
     public static final String PREF_IDLE_TIMEOUT_HOURS = "pref_idle_timeout_hours";

@@ -626,11 +626,6 @@ public class VlcPlayerActivity extends FragmentActivity {
                     channelOverlay.zapPrevChannel();
                     return true;
                 }
-            } else if (key == KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK
-                    || key == KeyEvent.KEYCODE_MENU
-                    || key == KeyEvent.KEYCODE_PROG_RED) {
-                toggleAudioTrack();
-                return true;
             } else if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 // Quick seek only when the stream is seekable (VOD)
                 if (mediaPlayer != null) {
@@ -821,23 +816,63 @@ public class VlcPlayerActivity extends FragmentActivity {
         resetIdleTimer();
     }
 
+    // LibVLC 3 vlc_aout.h stereo-mode constants
+    private static final int VLC_STEREO_MODE_STEREO = 1;
+    private static final int VLC_STEREO_MODE_LEFT = 3;
+    private static final int VLC_STEREO_MODE_RIGHT = 4;
+
+    private static int vlcStereoModeForAudioPref(int mode) {
+        if (mode == ChannelMixerAudioProcessor.MODE_LEFT_ONLY) return VLC_STEREO_MODE_LEFT;
+        if (mode == ChannelMixerAudioProcessor.MODE_RIGHT_ONLY) return VLC_STEREO_MODE_RIGHT;
+        return VLC_STEREO_MODE_STEREO;
+    }
+
     private void toggleAudioTrack() {
         if (mediaPlayer == null) return;
-        MediaPlayer.TrackDescription[] tracks = mediaPlayer.getAudioTracks();
-        if (tracks == null || tracks.length <= 1) {
-            Toast.makeText(this, "Hanya 1 track audio tersedia", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        int cur = mediaPlayer.getAudioTrack();
-        int nextIdx = 0;
-        for (int i = 0; i < tracks.length; i++) {
-            if (tracks[i].id == cur) {
-                nextIdx = (i + 1) % tracks.length;
-                break;
+        MediaPlayer.TrackDescription[] rawTracks = mediaPlayer.getAudioTracks();
+        java.util.List<MediaPlayer.TrackDescription> discreteTracks = new java.util.ArrayList<>();
+        if (rawTracks != null) {
+            for (MediaPlayer.TrackDescription td : rawTracks) {
+                if (td != null && td.id != -1) {
+                    discreteTracks.add(td);
+                }
             }
         }
-        mediaPlayer.setAudioTrack(tracks[nextIdx].id);
-        Toast.makeText(this, "Audio: " + tracks[nextIdx].name, Toast.LENGTH_SHORT).show();
+        if (discreteTracks.size() > 1) {
+            int cur = mediaPlayer.getAudioTrack();
+            int nextIdx = 0;
+            for (int i = 0; i < discreteTracks.size(); i++) {
+                if (discreteTracks.get(i).id == cur) {
+                    nextIdx = (i + 1) % discreteTracks.size();
+                    break;
+                }
+            }
+            MediaPlayer.TrackDescription target = discreteTracks.get(nextIdx);
+            mediaPlayer.setAudioTrack(target.id);
+            Toast.makeText(this, "Audio Track: " + target.name, Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        int curMode = PlaybackPrefs.getAudioChannelMode(this);
+        int newMode = PlaybackPrefs.nextAudioChannelMode(curMode);
+        PlaybackPrefs.setAudioChannelMode(this, newMode);
+        Toast.makeText(this, PlaybackPrefs.getAudioChannelModeLabel(newMode), Toast.LENGTH_SHORT).show();
+
+        String currentUrl = getIntent().getStringExtra(Constants.EXTRA_URL);
+        if (libVLC != null && currentUrl != null && !currentUrl.trim().isEmpty()) {
+            ChannelPlaybackMeta meta = ChannelPlaybackMeta.fromIntent(getIntent());
+            try {
+                mediaPlayer.stop();
+                Media media = new Media(libVLC, Uri.parse(currentUrl));
+                configureVlcMedia(media, meta);
+                mediaPlayer.setMedia(media);
+                media.release();
+                mediaPlayer.setVolume(100);
+                mediaPlayer.play();
+            } catch (Exception e) {
+                Log.w(TAG, "Failed reloading VLC media for stereo-mode switch", e);
+            }
+        }
     }
 
     private void configureVlcMedia(Media media, @Nullable ChannelPlaybackMeta meta) {

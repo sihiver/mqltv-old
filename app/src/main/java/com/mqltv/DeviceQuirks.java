@@ -14,6 +14,8 @@ public final class DeviceQuirks {
     }
 
     public static boolean isHuaweiEc6108v9() {
+        if (isHuaweiEc6108v8()) return false;
+
         String model = Build.MODEL;
         String manufacturer = Build.MANUFACTURER;
 

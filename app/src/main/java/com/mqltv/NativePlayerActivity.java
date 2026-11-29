@@ -18,6 +18,7 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ProgressBar;
 import android.widget.Toast;
@@ -42,6 +43,7 @@ public class NativePlayerActivity extends Activity {
     private boolean firstVideoFrameRendered = false;
     private boolean isBuffering = false;
 
+    private FrameLayout videoContainer;
     private SurfaceView surfaceView;
     private ProgressBar loading;
     @Nullable private StreamLoadingHelper loadingHelper;
@@ -50,6 +52,8 @@ public class NativePlayerActivity extends Activity {
     private MediaPlayer mediaPlayer;
     private String url;
     private String title;
+    private int currentVideoWidth = 0;
+    private int currentVideoHeight = 0;
     private boolean surfaceAvailable = false;
     private boolean pausedByLifecycle = false;
     private long zapSequence = 0;
@@ -244,6 +248,7 @@ public class NativePlayerActivity extends Activity {
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
+        videoContainer = findViewById(R.id.native_video_container);
         surfaceView = findViewById(R.id.native_surface_view);
         loading = findViewById(R.id.native_loading);
         loadingHelper = new StreamLoadingHelper(mainHandler, loading);
@@ -377,10 +382,17 @@ public class NativePlayerActivity extends Activity {
                                            long currentZapSeq) {
         if (isFinishing() || currentZapSeq != zapSequence) return;
 
+        if (DrmCapabilities.isDashClearKeyUnsupportedOnThisDevice(meta, streamUrl)) {
+            showLoading(false);
+            setMuted(false);
+            Toast.makeText(NativePlayerActivity.this, DrmCapabilities.getDashClearKeyUnsupportedMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+
         boolean isRadio = PlayerIntents.isRadioChannel(channel);
         boolean requiresDrm = meta != null && meta.requiresExoDrm();
         boolean useMx = PlaybackPrefs.isUseMxPlayer(this) && !requiresDrm;
-        Class<?> target = PlayerIntents.getTargetPlayerActivity(this, meta);
+        Class<?> target = PlayerIntents.getTargetPlayerActivity(this, meta, streamUrl);
 
         if (isRadio || requiresDrm || useMx || target != NativePlayerActivity.class) {
             releasePlayer();
@@ -414,6 +426,7 @@ public class NativePlayerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        applyNativeVideoDisplay();
         resetIdleTimer();
         if (!PlaybackAccessEnforcer.ensureAccessOrFinish(this, LoginActivity.DEST_LIVE_TV)) return;
         mainHandler.removeCallbacks(accessTick);
@@ -583,6 +596,14 @@ public class NativePlayerActivity extends Activity {
                 return true;
             });
 
+            mp.setOnVideoSizeChangedListener((player, width, height) -> {
+                if (width > 0 && height > 0) {
+                    currentVideoWidth = width;
+                    currentVideoHeight = height;
+                    applyNativeVideoDisplay();
+                }
+            });
+
             mp.setOnCompletionListener(player -> {
                 Log.i(TAG, "Playback completed");
                 finish();
@@ -654,7 +675,7 @@ public class NativePlayerActivity extends Activity {
     private static boolean isHiSiliconMspDevice() {
         Boolean cached = cachedHasHiSiliconMsp;
         if (cached != null) return cached;
-        boolean detected = DeviceQuirks.isHuaweiEc6108v9();
+        boolean detected = DeviceQuirks.isHuaweiEc6108v8() || DeviceQuirks.isHuaweiEc6108v9();
         if (!detected) {
             try {
                 detected = new java.io.File("/proc/msp").isDirectory();
@@ -851,6 +872,61 @@ public class NativePlayerActivity extends Activity {
         mainHandler.postDelayed(() -> startPlayback(holder), 400);
     }
 
+    private int selectedAudioTrackOrder = 0;
+
+    private void applyNativeVideoDisplay() {
+        if (videoContainer == null || surfaceView == null) return;
+        if (currentVideoWidth <= 0 || currentVideoHeight <= 0) return;
+        videoContainer.post(() -> {
+            if (isFinishing() || videoContainer == null || surfaceView == null) return;
+            VideoDisplayHelper.applySurfaceLayout(
+                    videoContainer,
+                    surfaceView,
+                    NativePlayerActivity.this,
+                    currentVideoWidth,
+                    currentVideoHeight,
+                    1,
+                    1);
+        });
+    }
+
+    private void toggleNativeAudioTrack() {
+        MediaPlayer mp = mediaPlayer;
+        if (mp == null || !prepared) return;
+        try {
+            MediaPlayer.TrackInfo[] infos = mp.getTrackInfo();
+            if (infos == null || infos.length == 0) {
+                Toast.makeText(this, "Info track audio tidak tersedia", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            java.util.List<Integer> audioIndices = new java.util.ArrayList<>();
+            java.util.List<String> audioLabels = new java.util.ArrayList<>();
+            for (int i = 0; i < infos.length; i++) {
+                MediaPlayer.TrackInfo ti = infos[i];
+                if (ti != null && ti.getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
+                    audioIndices.add(i);
+                    String lang = ti.getLanguage();
+                    if (lang != null && !lang.trim().isEmpty() && !"und".equalsIgnoreCase(lang.trim())) {
+                        audioLabels.add("Track " + audioIndices.size() + " (" + lang.trim().toUpperCase(java.util.Locale.US) + ")");
+                    } else {
+                        audioLabels.add("Track " + audioIndices.size());
+                    }
+                }
+            }
+            if (audioIndices.size() <= 1) {
+                Toast.makeText(this, "Hanya 1 track audio tersedia", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            selectedAudioTrackOrder = (selectedAudioTrackOrder + 1) % audioIndices.size();
+            int targetIdx = audioIndices.get(selectedAudioTrackOrder);
+            mp.selectTrack(targetIdx);
+            Toast.makeText(this, "Audio: " + audioLabels.get(selectedAudioTrackOrder), Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            Log.w(TAG, "toggleNativeAudioTrack failed", t);
+            Toast.makeText(this, "Gagal mengganti track audio", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void releasePlayer() {
         if (loadingHelper != null) loadingHelper.hideNow();
         abandonAudioFocus();
@@ -858,6 +934,7 @@ public class NativePlayerActivity extends Activity {
         mediaPlayer = null;
         prepared = false;
         started = false;
+        selectedAudioTrackOrder = 0;
         bufferingDebounceActive = false;
         mainHandler.removeCallbacks(showBufferingIfStillBuffering);
 
@@ -913,6 +990,11 @@ public class NativePlayerActivity extends Activity {
                     channelOverlay.zapPrevChannel();
                     return true;
                 }
+            } else if (keyCode == KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK
+                    || keyCode == KeyEvent.KEYCODE_MENU
+                    || keyCode == KeyEvent.KEYCODE_PROG_RED) {
+                toggleNativeAudioTrack();
+                return true;
             } else if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_SPACE) {
                 togglePlayPause();
                 return true;

@@ -1,11 +1,13 @@
 package com.mqltv;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.CountDownTimer;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.KeyEvent;
@@ -20,7 +22,10 @@ import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.source.MediaSource;
 
 import java.util.concurrent.ExecutorService;
@@ -52,6 +57,102 @@ public class RadioPlayerActivity extends Activity {
     @Nullable private volatile Call activeRefreshCall = null;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private boolean accessCheckInFlight = false;
+    private AlertDialog idleDialog;
+    private CountDownTimer idleCountDownTimer;
+
+    private final Runnable idleRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing()) return;
+            showIdleConfirmationDialog();
+        }
+    };
+
+    private final Runnable accessTick = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing()) return;
+            if (accessCheckInFlight) {
+                mainHandler.postDelayed(this, 3000);
+                return;
+            }
+            accessCheckInFlight = true;
+            PlaybackAccessEnforcer.refreshThenEnforce(RadioPlayerActivity.this, LoginActivity.DEST_LIVE_TV, () -> {
+                accessCheckInFlight = false;
+                if (!isFinishing()) mainHandler.postDelayed(accessTick, 30_000);
+            });
+        }
+    };
+
+    private void showIdleConfirmationDialog() {
+        if (isFinishing()) return;
+        dismissIdleConfirmationDialog();
+
+        int val = PlaybackPrefs.getIdleTimeoutHours(this);
+        String timeStr = (val == PlaybackPrefs.IDLE_TIMEOUT_1_MIN) ? "1 menit" : val + " jam";
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        builder.setTitle("Apakah Anda Masih Nonton?");
+        builder.setMessage("Tidak ada interaksi selama " + timeStr + ".\nSiaran akan ditutup dalam 30 detik.");
+        builder.setPositiveButton("Lanjut Dengar", (dialog, which) -> {
+            dismissIdleConfirmationDialog();
+            resetIdleTimer();
+        });
+        builder.setNegativeButton("Keluar", (dialog, which) -> {
+            dismissIdleConfirmationDialog();
+            finish();
+        });
+        builder.setOnCancelListener(dialog -> {
+            dismissIdleConfirmationDialog();
+            resetIdleTimer();
+        });
+
+        idleDialog = builder.create();
+        idleDialog.show();
+
+        idleCountDownTimer = new CountDownTimer(30_000, 1000) {
+            @Override
+            public void onTick(long millisUntilFinished) {
+                if (idleDialog != null && idleDialog.isShowing()) {
+                    long seconds = (millisUntilFinished / 1000) + 1;
+                    idleDialog.setMessage("Tidak ada interaksi selama " + timeStr + ".\nSiaran akan ditutup dalam " + seconds + " detik.");
+                }
+            }
+
+            @Override
+            public void onFinish() {
+                dismissIdleConfirmationDialog();
+                finish();
+            }
+        }.start();
+    }
+
+    private void dismissIdleConfirmationDialog() {
+        if (idleCountDownTimer != null) {
+            idleCountDownTimer.cancel();
+            idleCountDownTimer = null;
+        }
+        if (idleDialog != null) {
+            if (idleDialog.isShowing()) {
+                try { idleDialog.dismiss(); } catch (Exception ignored) {}
+            }
+            idleDialog = null;
+        }
+    }
+
+    private void resetIdleTimer() {
+        mainHandler.removeCallbacks(idleRunnable);
+        long timeoutMs = PlaybackPrefs.getIdleTimeoutMillis(this);
+        if (timeoutMs > 0) {
+            mainHandler.postDelayed(idleRunnable, timeoutMs);
+        }
+    }
+
+    private void stopIdleTimer() {
+        mainHandler.removeCallbacks(idleRunnable);
+        dismissIdleConfirmationDialog();
+    }
     private final Runnable retryRunnable = new Runnable() {
         @Override
         public void run() {
@@ -128,7 +229,25 @@ public class RadioPlayerActivity extends Activity {
         retryCount = 0;
         ChannelPlaybackMeta meta = ChannelPlaybackMeta.fromIntent(getIntent());
 
-        player = new ExoPlayer.Builder(this).build();
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this) {
+            @Override
+            @Nullable
+            protected AudioSink buildAudioSink(
+                    android.content.Context context,
+                    boolean enableFloatOutput,
+                    boolean enableAudioTrackPlaybackParams) {
+                AudioSink baseSink = new DefaultAudioSink.Builder(context)
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                        .build();
+                return new DiscontinuityIgnoringAudioSink(baseSink);
+            }
+        };
+        renderersFactory.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER);
+
+        player = new ExoPlayer.Builder(this)
+                .setRenderersFactory(renderersFactory)
+                .build();
         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
         player.setHandleAudioBecomingNoisy(true);
 
@@ -283,7 +402,10 @@ public class RadioPlayerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resetIdleTimer();
         if (!PlaybackAccessEnforcer.ensureAccessOrFinish(this, LoginActivity.DEST_LIVE_TV)) return;
+        mainHandler.removeCallbacks(accessTick);
+        mainHandler.post(accessTick);
         if (pausedByLifecycle && player != null) {
             pausedByLifecycle = false;
             if (player.isCurrentMediaItemLive()) {
@@ -295,6 +417,8 @@ public class RadioPlayerActivity extends Activity {
 
     @Override
     protected void onPause() {
+        stopIdleTimer();
+        mainHandler.removeCallbacks(accessTick);
         if (player != null && player.getPlayWhenReady()) {
             pausedByLifecycle = true;
             player.pause();
@@ -303,8 +427,18 @@ public class RadioPlayerActivity extends Activity {
     }
 
     @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        if (idleDialog != null && idleDialog.isShowing()) {
+            dismissIdleConfirmationDialog();
+        }
+        resetIdleTimer();
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
+        mainHandler.removeCallbacks(accessTick);
         if (isFinishing()) {
             PresenceReporter.stopPlayback(getApplicationContext());
         }

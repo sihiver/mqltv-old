@@ -126,7 +126,7 @@ public final class PlayerIntents {
 
     public static Intent createPlayIntent(Context context, int id, String title, String url,
                                           ChannelPlaybackMeta meta) {
-        Class<?> target = getTargetPlayerActivity(context, meta);
+        Class<?> target = getTargetPlayerActivity(context, meta, url);
         Intent intent = new Intent(context, target);
         intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
         intent.putExtra(Constants.EXTRA_CHANNEL_ID, id);
@@ -237,6 +237,12 @@ public final class PlayerIntents {
     }
 
     public static Class<?> getTargetPlayerActivity(Context context, ChannelPlaybackMeta meta) {
+        return getTargetPlayerActivity(context, meta, null);
+    }
+
+    public static Class<?> getTargetPlayerActivity(Context context,
+                                                   @Nullable ChannelPlaybackMeta meta,
+                                                   @Nullable String streamUrl) {
         // Vision+ JSON: DRM requires Media3.
         if (meta != null && meta.requiresExoDrm()) {
             return PlayerActivity.class;
@@ -247,15 +253,16 @@ public final class PlayerIntents {
         if (mode == PlaybackPrefs.PLAYER_MODE_EXO) return PlayerActivity.class;
         if (mode == PlaybackPrefs.PLAYER_MODE_NATIVE) return NativePlayerActivity.class;
 
-        // Default to ExoPlayer in AUTO mode if there are headers
-        if (meta != null && meta.isActive() && mode == PlaybackPrefs.PLAYER_MODE_AUTO) {
-            return PlayerActivity.class;
+        boolean isDash = (meta != null && meta.preferDashSource(streamUrl))
+                || (streamUrl != null && streamUrl.toLowerCase(java.util.Locale.US).contains(".mpd"));
+
+        // AUTO mode on legacy STBs where hardware Stagefright/HiMediaPlayer outperforms Media3 PAFF TS:
+        // NativePlayerActivity already forwards custom HTTP headers via setDataSource(ctx, uri, headers).
+        if (!isDash && android.os.Build.VERSION.SDK_INT <= 19
+                && (DeviceQuirks.isHuaweiEc6108v8() || DeviceQuirks.isZteB760H())) {
+            return NativePlayerActivity.class;
         }
 
-        if (android.os.Build.VERSION.SDK_INT <= 19) {
-            if (DeviceQuirks.isZteB760H()) return NativePlayerActivity.class;
-            return PlayerActivity.class;
-        }
         return PlayerActivity.class;
     }
 

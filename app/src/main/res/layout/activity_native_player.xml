@@ -3,11 +3,18 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <SurfaceView
-        android:id="@+id/native_surface_view"
+    <FrameLayout
+        android:id="@+id/native_video_container"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:keepScreenOn="true" />
+        android:layout_height="match_parent">
+
+        <SurfaceView
+            android:id="@+id/native_surface_view"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:keepScreenOn="true" />
+
+    </FrameLayout>
 
     <ProgressBar
         android:id="@+id/native_loading"

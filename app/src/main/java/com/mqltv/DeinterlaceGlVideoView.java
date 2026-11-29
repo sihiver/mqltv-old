@@ -52,6 +52,8 @@ public final class DeinterlaceGlVideoView extends GLSurfaceView {
     private final VideoRenderer renderer;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     @Nullable private SurfaceListener surfaceListener;
+    private volatile boolean glPaused = false;
+    @Nullable private Surface lastDispatchedSurface = null;
 
     public DeinterlaceGlVideoView(Context context) {
         this(context, null);
@@ -78,15 +80,39 @@ public final class DeinterlaceGlVideoView extends GLSurfaceView {
 
     public void setSurfaceListener(@Nullable SurfaceListener listener) {
         this.surfaceListener = listener;
-        Surface current = renderer.getVideoSurface();
-        if (listener != null && current != null && current.isValid()) {
-            listener.onVideoSurfaceReady(current);
+        this.lastDispatchedSurface = null;
+        if (!glPaused) {
+            Surface current = renderer.getVideoSurface();
+            if (listener != null && current != null && current.isValid()) {
+                this.lastDispatchedSurface = current;
+                listener.onVideoSurfaceReady(current);
+            }
         }
     }
 
     @Nullable
     public Surface getVideoSurface() {
+        if (glPaused) return null;
         return renderer.getVideoSurface();
+    }
+
+    @Override
+    public void onPause() {
+        glPaused = true;
+        lastDispatchedSurface = null;
+        super.onPause();
+    }
+
+    @Override
+    public void onResume() {
+        glPaused = false;
+        super.onResume();
+        queueEvent(() -> {
+            Surface current = renderer.getVideoSurface();
+            if (current != null && current.isValid()) {
+                dispatchSurfaceReady(current);
+            }
+        });
     }
 
     /**
@@ -109,13 +135,17 @@ public final class DeinterlaceGlVideoView extends GLSurfaceView {
     }
 
     public void releaseSurfaceResources() {
+        lastDispatchedSurface = null;
         renderer.releaseSurface();
     }
 
     private void dispatchSurfaceReady(@Nullable final Surface surface) {
         mainHandler.post(() -> {
-            if (surfaceListener != null) {
-                surfaceListener.onVideoSurfaceReady(surface);
+            if (!glPaused && surfaceListener != null && surface != null && surface.isValid()) {
+                if (surface != lastDispatchedSurface) {
+                    lastDispatchedSurface = surface;
+                    surfaceListener.onVideoSurfaceReady(surface);
+                }
             }
         });
     }

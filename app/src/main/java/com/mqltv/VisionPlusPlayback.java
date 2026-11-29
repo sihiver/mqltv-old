@@ -75,8 +75,6 @@ public final class VisionPlusPlayback {
                 media.addOption(":http-user-agent=" + value);
             } else if ("Referer".equalsIgnoreCase(key)) {
                 media.addOption(":http-referrer=" + value);
-            } else if ("Origin".equalsIgnoreCase(key)) {
-                media.addOption(":http-origin=" + value);
             }
         }
     }

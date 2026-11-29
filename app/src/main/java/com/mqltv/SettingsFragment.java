@@ -401,7 +401,7 @@ public class SettingsFragment extends Fragment {
         // VLC Hardware Decoder
         View hwRow = v.findViewById(R.id.row_vlc_hw);
         TextView hwVal = v.findViewById(R.id.value_vlc_hw);
-        final boolean ec6108v9 = DeviceQuirks.isHuaweiEc6108v9();
+        final boolean ec6108v9 = DeviceQuirks.isHuaweiEc6108v9() || DeviceQuirks.isHuaweiEc6108v8();
         final int[] hwCodes = ec6108v9
                 ? new int[]{PlaybackPrefs.VLC_HW_AUTO, PlaybackPrefs.VLC_HW_ON, PlaybackPrefs.VLC_HW_OFF}
                 : new int[]{PlaybackPrefs.VLC_HW_AUTO, PlaybackPrefs.VLC_HW_ON, PlaybackPrefs.VLC_HW_PLUS, PlaybackPrefs.VLC_HW_OFF};
@@ -490,8 +490,8 @@ public class SettingsFragment extends Fragment {
                 PlaybackPrefs.setVlcHwDecoderMode(v.getContext(), PlaybackPrefs.VLC_HW_ON);
                 PlaybackPrefs.setVlcUseTexture(v.getContext(), false);
                 PlaybackPrefs.setVlcVout(v.getContext(), PlaybackPrefs.VLC_VOUT_AUTO);
-                PlaybackPrefs.setVlcNetworkCaching(v.getContext(), 1500);
-                PlaybackPrefs.setVlcDeinterlaceEnabled(v.getContext(), false);
+                PlaybackPrefs.resetVlcNetworkCaching(v.getContext());
+                PlaybackPrefs.resetVlcDeinterlace(v.getContext());
                 PlaybackPrefs.setVlcHwDecoderImpl(v.getContext(), PlaybackPrefs.VLC_HW_IMPL_AUTO);
                 PlaybackPrefs.setVlcHwForceOnly(v.getContext(), false);
 
@@ -499,7 +499,7 @@ public class SettingsFragment extends Fragment {
                 updateVlcOutputLabel(v.getContext(), outVal, outLabels);
                 updateValueFromArray(cachingVal, cachingLabels, 0);
                 if (hwForceOnly != null) hwForceOnly.setChecked(false);
-                if (vlcDeinterlace != null) vlcDeinterlace.setChecked(false);
+                if (vlcDeinterlace != null) vlcDeinterlace.setChecked(PlaybackPrefs.isVlcDeinterlaceEnabled(v.getContext()));
 
                 Toast.makeText(v.getContext(), "Setelan VLC dikembalikan ke default", Toast.LENGTH_SHORT).show();
             });

@@ -404,9 +404,10 @@ public class VlcPlayerActivity extends FragmentActivity {
         int hwImpl = PlaybackPrefs.getVlcHwDecoderImpl(this);
         boolean forceHwOnly = PlaybackPrefs.isVlcHwForceOnly(this);
 
-        // Only enforce high 5000ms preroll when legacy device is forced into slow SW decode.
-        if (legacySdk && !useHw && cachingMs < 3000) cachingMs = 5000;
-        else if (legacySdk && cachingMs > 2500) cachingMs = 2000;
+        // Only auto-adjust preroll on legacy SDK when user has not chosen a custom caching value.
+        if (legacySdk && !PlaybackPrefs.hasCustomVlcNetworkCaching(this)) {
+            cachingMs = useHw ? 2000 : 5000;
+        }
         final int cachingMsFinal = cachingMs;
         options.add("--network-caching=" + cachingMsFinal);
         options.add("--live-caching=" + cachingMsFinal);
@@ -849,8 +850,9 @@ public class VlcPlayerActivity extends FragmentActivity {
         boolean forceHwOnly = PlaybackPrefs.isVlcHwForceOnly(this);
 
         int cachingMs = PlaybackPrefs.getVlcNetworkCaching(this);
-        if (legacySdk && !useHw && cachingMs < 3000) cachingMs = 5000;
-        else if (legacySdk && cachingMs > 2500) cachingMs = 2000;
+        if (legacySdk && !PlaybackPrefs.hasCustomVlcNetworkCaching(this)) {
+            cachingMs = useHw ? 2000 : 5000;
+        }
         final int cachingMsFinal = cachingMs;
 
         int cores = 1;
@@ -987,12 +989,22 @@ public class VlcPlayerActivity extends FragmentActivity {
                                         long currentZapSeq) {
         if (isFinishing() || currentZapSeq != zapSequence) return;
 
-        // Check if channel requires DRM (Media3/ExoPlayer), or is Radio, or preferred player is MX Player
+        if (DrmCapabilities.isDashClearKeyUnsupportedOnThisDevice(meta, streamUrl)) {
+            isZapping = false;
+            if (mediaPlayer != null) {
+                try { mediaPlayer.setVolume(100); } catch (Exception ignored) {}
+            }
+            Toast.makeText(VlcPlayerActivity.this, DrmCapabilities.getDashClearKeyUnsupportedMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        // Check if channel requires DRM (Media3/ExoPlayer), or is Radio, or preferred player changed
         boolean isRadio = PlayerIntents.isRadioChannel(channel);
         boolean requiresDrm = meta != null && meta.requiresExoDrm();
-        boolean useMx = PlaybackPrefs.isUseMxPlayer(VlcPlayerActivity.this) && (meta == null || !meta.requiresExoDrm());
+        boolean useMx = PlaybackPrefs.isUseMxPlayer(VlcPlayerActivity.this) && !requiresDrm;
+        Class<?> target = PlayerIntents.getTargetPlayerActivity(VlcPlayerActivity.this, meta, streamUrl);
 
-        if (isRadio || requiresDrm || useMx) {
+        if (isRadio || requiresDrm || useMx || target != VlcPlayerActivity.class) {
             releasePlayer();
             Intent intent;
             if (isRadio) {

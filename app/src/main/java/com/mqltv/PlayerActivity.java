@@ -61,17 +61,12 @@ public class PlayerActivity extends FragmentActivity {
     private void configureTrackSelectorForCurrentChannel(boolean clearTrackOverrides) {
         if (trackSelector == null) return;
         int quality = PlaybackPrefs.getVisionVideoQuality(this);
-        if (quality == PlayerQualityHelper.QUALITY_AUTO && !visionPlusPlayback) {
-            boolean limit480p = PlaybackPrefs.isExoLimit480p(this);
-            if (isProbablyEmulator() || android.os.Build.VERSION.SDK_INT <= 19 || limit480p) {
-                PlayerQualityHelper.apply(trackSelector, PlayerQualityHelper.QUALITY_480, clearTrackOverrides);
-                if (isProbablyEmulator() || android.os.Build.VERSION.SDK_INT <= 19) {
-                    trackSelector.setParameters(
-                            trackSelector.buildUponParameters().setForceLowestBitrate(true)
-                    );
-                }
-                return;
-            }
+        if (quality == PlayerQualityHelper.QUALITY_AUTO && !visionPlusPlayback && isProbablyEmulator()) {
+            PlayerQualityHelper.apply(trackSelector, PlayerQualityHelper.QUALITY_480, clearTrackOverrides);
+            trackSelector.setParameters(
+                    trackSelector.buildUponParameters().setForceLowestBitrate(true)
+            );
+            return;
         }
         PlayerQualityHelper.apply(trackSelector, quality, clearTrackOverrides);
     }
@@ -764,18 +759,14 @@ public class PlayerActivity extends FragmentActivity {
                 glContainer.addView(glView, new android.widget.FrameLayout.LayoutParams(
                         android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                         android.view.ViewGroup.LayoutParams.MATCH_PARENT));
-                glView.setSurfaceListener(surface -> {
-                    if (usingGlDeinterlace && player != null && surface != null && surface.isValid()) {
-                        player.setVideoSurface(surface);
-                    }
-                });
             }
             boolean adaptive = PlaybackPrefs.getExoDeinterlaceMode(this) == PlaybackPrefs.EXO_DEINTERLACE_ADAPTIVE;
             glVideoView.setAdaptiveMode(adaptive);
-            android.view.Surface existing = glVideoView.getVideoSurface();
-            if (existing != null && existing.isValid()) {
-                player.setVideoSurface(existing);
-            }
+            glVideoView.setSurfaceListener(surface -> {
+                if (usingGlDeinterlace && player != null && surface != null && surface.isValid()) {
+                    player.setVideoSurface(surface);
+                }
+            });
             android.util.Log.i("PlayerActivity", "ExoPlayer GPU Deinterlace ACTIVE (adaptive=" + adaptive + ")");
         } else {
             if (usingGlDeinterlace) {
@@ -934,7 +925,7 @@ public class PlayerActivity extends FragmentActivity {
         if (isFinishing() || currentZapSeq != zapSequence) return;
 
         // Check if channel is Radio, or preferred player is MX Player or Native / VLC
-        Class<?> target = PlayerIntents.getTargetPlayerActivity(PlayerActivity.this, meta);
+        Class<?> target = PlayerIntents.getTargetPlayerActivity(PlayerActivity.this, meta, streamUrl);
         boolean isRadio = PlayerIntents.isRadioChannel(channel);
         boolean useMx = PlaybackPrefs.isUseMxPlayer(PlayerActivity.this) && (meta == null || !meta.requiresExoDrm());
 

@@ -123,27 +123,35 @@ public final class PlaybackPrefs {
         sp(context).edit().putInt(PREF_VISION_VIDEO_QUALITY, quality).apply();
     }
 
+    public static boolean hasCustomVlcNetworkCaching(Context context) {
+        return sp(context).contains(PREF_VLC_NETWORK_CACHING);
+    }
+
     public static int getVlcNetworkCaching(Context context) {
-        // Legacy STBs (SDK<=19) often need higher preroll to avoid A/V clock starting too early,
-        // which can make every decoded frame appear "too late" and look stuck.
-        final int def = android.os.Build.VERSION.SDK_INT <= 19 ? 5000 : 1500;
-        return sp(context).getInt(PREF_VLC_NETWORK_CACHING, def);
+        return sp(context).getInt(PREF_VLC_NETWORK_CACHING, 1500);
     }
 
     public static void setVlcNetworkCaching(Context context, int cachingMs) {
         sp(context).edit().putInt(PREF_VLC_NETWORK_CACHING, cachingMs).apply();
     }
 
+    public static void resetVlcNetworkCaching(Context context) {
+        sp(context).edit().remove(PREF_VLC_NETWORK_CACHING).apply();
+    }
+
     public static boolean isVlcDeinterlaceEnabled(Context context) {
         // EC6108V8 (Hi3719C, Android 4.2) already enables 5-field hardware VPSS DEI in OMX
         // and uses Mali-400 without HWC, so only auto-enable GPU deinterlace on EC6108V9 / B760H.
-        boolean def = (DeviceQuirks.isHuaweiEc6108v9() && !DeviceQuirks.isHuaweiEc6108v8())
-                || DeviceQuirks.isZteB760H();
+        boolean def = DeviceQuirks.isHuaweiEc6108v9() || DeviceQuirks.isZteB760H();
         return sp(context).getBoolean(PREF_VLC_DEINTERLACE, def);
     }
 
     public static void setVlcDeinterlaceEnabled(Context context, boolean enabled) {
         sp(context).edit().putBoolean(PREF_VLC_DEINTERLACE, enabled).apply();
+    }
+
+    public static void resetVlcDeinterlace(Context context) {
+        sp(context).edit().remove(PREF_VLC_DEINTERLACE).apply();
     }
 
     public static int getExoDeinterlaceMode(Context context) {

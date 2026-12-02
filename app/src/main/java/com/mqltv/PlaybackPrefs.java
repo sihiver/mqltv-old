@@ -140,9 +140,10 @@ public final class PlaybackPrefs {
     }
 
     public static boolean isVlcDeinterlaceEnabled(Context context) {
-        // EC6108V8 (Hi3719C, Android 4.2) already enables 5-field hardware VPSS DEI in OMX
-        // and uses Mali-400 without HWC, so only auto-enable GPU deinterlace on EC6108V9 / B760H.
-        boolean def = DeviceQuirks.isHuaweiEc6108v9() || DeviceQuirks.isZteB760H();
+        // EC6108V8 (Hi3719C, Android 4.2) already enables 5-field hardware VPSS DEI in OMX;
+        // B760H with PPFramework (disableppfw=0) also deinterlaces natively in OMX + HWC 0x103.
+        boolean def = DeviceQuirks.isHuaweiEc6108v9()
+                || (DeviceQuirks.isZteB760H() && !DeviceQuirks.hasMtkHardwareDeinterlace());
         return sp(context).getBoolean(PREF_VLC_DEINTERLACE, def);
     }
 
@@ -170,6 +171,11 @@ public final class PlaybackPrefs {
         // EC6108V8 (Hi3719C / Android 4.2 API 17 / Mali-400 without HWC) already routes OMX through
         // hardware VPSS0000 5-field DEI; extra GL pass overloads Mali-400. Keep AUTO off on API <= 17 / V8.
         if (DeviceQuirks.isHuaweiEc6108v8() || android.os.Build.VERSION.SDK_INT <= 17) {
+            return false;
+        }
+        // B760H with PPFramework enabled (mtk.omxvdec.disableppfw=0) already runs
+        // 3-field motion-adaptive deinterlacing in OMX and renders via HWC 0x103 overlay.
+        if (DeviceQuirks.hasMtkHardwareDeinterlace()) {
             return false;
         }
         // AUTO: enable on Android 4.3-4.4 (e.g. EC6108V9 / B760H) whose MediaCodec OMX bypasses VPSS DEI

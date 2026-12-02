@@ -43,6 +43,23 @@ public final class DeviceQuirks {
     }
 
     /**
+     * Returns true when ZTE B760H has MTK OMX PPFramework (Adaptive_3f_2mode) enabled
+     * in firmware (mtk.omxvdec.disableppfw=0), so GPU deinterlacing should stay off
+     * to avoid double-deinterlacing and preserve direct HWC 0x103 overlay composition.
+     */
+    public static boolean hasMtkHardwareDeinterlace() {
+        if (!isZteB760H()) return false;
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            String val = (String) sp.getMethod("get", String.class, String.class)
+                    .invoke(null, "mtk.omxvdec.disableppfw", "1");
+            return "0".equals(val != null ? val.trim() : "");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
      * KitKat (API <= 19) TV devices include legacy window/Leanback top insets.
      */
     public static boolean hasLegacyTopInset() {

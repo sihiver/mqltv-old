@@ -1,6 +1,10 @@
 package com.mqltv;
 
+import android.app.ActivityManager;
+import android.content.Context;
 import android.os.Build;
+
+import androidx.annotation.NonNull;
 
 import java.util.Locale;
 
@@ -43,20 +47,38 @@ public final class DeviceQuirks {
     }
 
     /**
-     * Returns true when ZTE B760H has MTK OMX PPFramework (Adaptive_3f_2mode) enabled
-     * in firmware (mtk.omxvdec.disableppfw=0), so GPU deinterlacing should stay off
-     * to avoid double-deinterlacing and preserve direct HWC 0x103 overlay composition.
+     * Returns true when any MediaTek device has MTK OMX PPFramework (Adaptive_3f_2mode)
+     * enabled in firmware (mtk.omxvdec.disableppfw=0), so GPU/VLC deinterlacing should
+     * stay off to avoid double-deinterlacing and preserve direct HWC overlay composition.
      */
     public static boolean hasMtkHardwareDeinterlace() {
-        if (!isZteB760H()) return false;
         try {
             Class<?> sp = Class.forName("android.os.SystemProperties");
             String val = (String) sp.getMethod("get", String.class, String.class)
-                    .invoke(null, "mtk.omxvdec.disableppfw", "1");
+                    .invoke(null, "mtk.omxvdec.disableppfw", "");
             return "0".equals(val != null ? val.trim() : "");
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /**
+     * Returns true on low-RAM devices (<= 1.2 GB total RAM, e.g. 1 GB STBs like B760H,
+     * EC6108v9, HG680P) so ExoPlayer uses tighter buffer limits to avoid OOM/LMK.
+     */
+    public static boolean isLowRamDevice(@NonNull Context context) {
+        try {
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                if (mi.totalMem > 0) {
+                    return mi.totalMem <= 1_200L * 1024L * 1024L;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return isZteB760H() || isHuaweiEc6108v9() || isHuaweiEc6108v8();
     }
 
     /**

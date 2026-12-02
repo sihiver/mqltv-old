@@ -497,18 +497,19 @@ public class PlayerActivity extends FragmentActivity {
                 .setAllowedVideoJoiningTimeMs(5_000L)
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER);
 
+        final boolean lowRamDevice = DeviceQuirks.isLowRamDevice(this);
         DefaultLoadControl.Builder loadControlBuilder = new DefaultLoadControl.Builder()
             // Balanced with LiveConfiguration targetOffsetMs (5s) so live streams do not
             // perpetually starve minBufferMs and over-poll HLS/DASH manifests on 1GB RAM STBs
             .setBufferDurationsMs(
-                DeviceQuirks.isZteB760H() ? 4_000 : 6_000,
-                DeviceQuirks.isZteB760H() ? 15_000 : 25_000,
+                lowRamDevice ? 4_000 : 6_000,
+                lowRamDevice ? 15_000 : 25_000,
                 1_200,
                 2_500
             )
             .setBackBuffer(0, false)
             .setPrioritizeTimeOverSizeThresholds(true);
-        if (DeviceQuirks.isZteB760H()) {
+        if (lowRamDevice) {
             loadControlBuilder.setTargetBufferBytes(10 * 1024 * 1024);
         }
         DefaultLoadControl loadControl = loadControlBuilder.build();

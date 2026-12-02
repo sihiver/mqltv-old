@@ -290,7 +290,9 @@ public class VlcPlayerActivity extends FragmentActivity {
     }
 
     private int vlcRetryCount = 0;
-    private static final int MAX_VLC_RETRIES = 3;
+    private static final int MAX_VLC_RETRIES = 8;
+    private static final long VLC_STALL_TIMEOUT_MS = 15_000L;
+    private boolean vlcStallWatchdogArmed = false;
     private boolean isZapping = false;
     private long zapSequence = 0;
     @Nullable private volatile Call activeZapCall = null;
@@ -324,6 +326,20 @@ public class VlcPlayerActivity extends FragmentActivity {
             }
         } catch (Exception ignored) {}
     }
+
+    private final Runnable vlcStallWatchdogRunnable = new Runnable() {
+        @Override
+        public void run() {
+            vlcStallWatchdogArmed = false;
+            if (isFinishing() || released || mediaPlayer == null || libVLC == null) return;
+            if (vlcRetryCount < MAX_VLC_RETRIES) {
+                vlcRetryCount++;
+                Log.w(TAG, "VLC buffering stall > " + VLC_STALL_TIMEOUT_MS + "ms; auto-recovering ("
+                        + vlcRetryCount + "/" + MAX_VLC_RETRIES + ")");
+                vlcRetryRunnable.run();
+            }
+        }
+    };
 
     private final Runnable vlcRetryRunnable = new Runnable() {
         @Override
@@ -481,15 +497,21 @@ public class VlcPlayerActivity extends FragmentActivity {
         // Video scale is handled by SurfaceView/TextureView layout.
         mediaPlayer.setEventListener(event -> {
             if (event.type == MediaPlayer.Event.Buffering) {
-                if (loadingHelper != null) {
-                    if (event.getBuffering() < 100f) {
-                        loadingHelper.scheduleShow();
-                    } else {
-                        loadingHelper.hideNow();
+                if (event.getBuffering() < 100f) {
+                    if (loadingHelper != null) loadingHelper.scheduleShow();
+                    if (!vlcStallWatchdogArmed) {
+                        vlcStallWatchdogArmed = true;
+                        uiHandler.postDelayed(vlcStallWatchdogRunnable, VLC_STALL_TIMEOUT_MS);
                     }
+                } else {
+                    if (loadingHelper != null) loadingHelper.hideNow();
+                    vlcStallWatchdogArmed = false;
+                    uiHandler.removeCallbacks(vlcStallWatchdogRunnable);
                 }
             }
             if (event.type == MediaPlayer.Event.EncounteredError) {
+                vlcStallWatchdogArmed = false;
+                uiHandler.removeCallbacks(vlcStallWatchdogRunnable);
                 if (vlcRetryCount < MAX_VLC_RETRIES) {
                     vlcRetryCount++;
                     long delayMs = vlcRetryCount == 1 ? 1500L : (vlcRetryCount == 2 ? 3000L : 5000L);
@@ -512,6 +534,8 @@ public class VlcPlayerActivity extends FragmentActivity {
                 // TimeChanged means frames are actively rendering!
                 isZapping = false;
                 vlcRetryCount = 0;
+                vlcStallWatchdogArmed = false;
+                uiHandler.removeCallbacks(vlcStallWatchdogRunnable);
                 uiHandler.removeCallbacks(vlcRetryRunnable);
                 if (loadingHelper != null) loadingHelper.hideNow();
                 else if (loading != null) loading.setVisibility(View.GONE);
@@ -1084,6 +1108,8 @@ public class VlcPlayerActivity extends FragmentActivity {
     private void releasePlayer() {
         isZapping = false;
         if (loadingHelper != null) loadingHelper.hideNow();
+        vlcStallWatchdogArmed = false;
+        uiHandler.removeCallbacks(vlcStallWatchdogRunnable);
         uiHandler.removeCallbacks(vlcRetryRunnable);
         Call prevCall = activeZapCall;
         if (prevCall != null) {

@@ -341,7 +341,25 @@ public class PlayerActivity extends FragmentActivity {
     }
 
     private int errorRetryCount = 0;
-    private static final int MAX_AUTO_RETRIES = 3;
+    private static final int MAX_AUTO_RETRIES = 8;
+    private static final long BUFFERING_STALL_TIMEOUT_MS = 15_000L;
+    private boolean hasRenderedFrameForCurrentMedia = false;
+
+    private final Runnable stallWatchdogRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || player == null) return;
+            if (player.getPlaybackState() == Player.STATE_BUFFERING && player.getPlayWhenReady()) {
+                if (errorRetryCount < MAX_AUTO_RETRIES) {
+                    errorRetryCount++;
+                    android.util.Log.w("PlayerActivity", "Buffering stall > " + BUFFERING_STALL_TIMEOUT_MS
+                            + "ms; auto-recovering (" + errorRetryCount + "/" + MAX_AUTO_RETRIES + ")");
+                    retryRunnable.run();
+                }
+            }
+        }
+    };
+
     private final Runnable retryRunnable = new Runnable() {
         @Override
         public void run() {
@@ -511,8 +529,10 @@ public class PlayerActivity extends FragmentActivity {
             @Override
             public void onRenderedFirstFrame() {
                 isZapping = false;
+                hasRenderedFrameForCurrentMedia = true;
                 errorRetryCount = 0;
                 idleHandler.removeCallbacks(retryRunnable);
+                idleHandler.removeCallbacks(stallWatchdogRunnable);
                 if (player != null) {
                     player.setVolume(1f);
                 }
@@ -569,13 +589,17 @@ public class PlayerActivity extends FragmentActivity {
                 }
                 cause = error.getCause();
                 boolean isDrm = drmMeta != null && drmMeta.requiresExoDrm();
-                boolean isDecoderOrFormatError = (cause instanceof MediaCodecRenderer.DecoderInitializationException)
-                        || (cause instanceof MediaCodecVideoDecoderException)
+                boolean isInitOrFormatError = (cause instanceof MediaCodecRenderer.DecoderInitializationException)
                         || error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
-                        || error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
                         || error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
                         || error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
                         || error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED;
+
+                boolean isRuntimeDecodeError = (cause instanceof MediaCodecVideoDecoderException)
+                        || error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED;
+
+                boolean isDecoderOrFormatError = isInitOrFormatError
+                        || (isRuntimeDecodeError && !hasRenderedFrameForCurrentMedia);
 
                 if (!isDecoderOrFormatError && error instanceof ExoPlaybackException) {
                     // Heuristic: common when stream is H.264 High Profile beyond emulator codec or malformed TS
@@ -587,11 +611,12 @@ public class PlayerActivity extends FragmentActivity {
                     }
                 }
 
-                // 2. Auto-reconnect with exponential backoff for transient network/source/DRM-HTTP hiccups
+                // 2. Auto-reconnect with exponential backoff for transient network/source/DRM-HTTP/BER-decode hiccups
                 boolean isTransientDrmHttp = isDrmError
                         && !DrmCapabilities.isDashClearKeyUnsupportedOnThisDevice(drmMeta, playUrl)
                         && isTransientDrmIoError(error);
-                boolean isTransientNetworkOrSourceError = !isDecoderOrFormatError && (isTransientDrmHttp || (!isDrmError && (
+                boolean isTransientDecodeHiccup = isRuntimeDecodeError && hasRenderedFrameForCurrentMedia;
+                boolean isTransientNetworkOrSourceError = !isDecoderOrFormatError && (isTransientDrmHttp || isTransientDecodeHiccup || (!isDrmError && (
                         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
                         || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
                         || error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
@@ -659,11 +684,16 @@ public class PlayerActivity extends FragmentActivity {
             @Override
             public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_BUFFERING) {
-                    if (loadingHelper != null && player != null && player.getPlayWhenReady()) {
-                        loadingHelper.scheduleShow();
+                    if (player != null && player.getPlayWhenReady()) {
+                        if (loadingHelper != null) {
+                            loadingHelper.scheduleShow();
+                        }
+                        idleHandler.removeCallbacks(stallWatchdogRunnable);
+                        idleHandler.postDelayed(stallWatchdogRunnable, BUFFERING_STALL_TIMEOUT_MS);
                     }
                     return;
                 }
+                idleHandler.removeCallbacks(stallWatchdogRunnable);
                 if (loadingHelper != null) loadingHelper.hideNow();
                 else if (loadingView != null) loadingView.setVisibility(View.GONE);
                 if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
@@ -868,6 +898,11 @@ public class PlayerActivity extends FragmentActivity {
 
     private void performChannelStreamLoad(@NonNull Channel channel, boolean bypassCache) {
         isZapping = true;
+        if (!bypassCache) {
+            hasRenderedFrameForCurrentMedia = false;
+            errorRetryCount = 0;
+        }
+        idleHandler.removeCallbacks(stallWatchdogRunnable);
         final long currentZapSeq = ++zapSequence;
 
         // Cancel any previous in-flight HTTP request so rapid CH+/CH- doesn't queue up sequentially
@@ -981,8 +1016,10 @@ public class PlayerActivity extends FragmentActivity {
 
     private void releasePlayer() {
         isZapping = false;
+        hasRenderedFrameForCurrentMedia = false;
         if (loadingHelper != null) loadingHelper.hideNow();
         idleHandler.removeCallbacks(retryRunnable);
+        idleHandler.removeCallbacks(stallWatchdogRunnable);
         Call prevCall = activeZapCall;
         if (prevCall != null) {
             try { prevCall.cancel(); } catch (Exception ignored) {}

@@ -187,13 +187,17 @@ public class NativePlayerActivity extends Activity {
         }
     };
 
-    // Basic freeze watchdog: restart if position doesn't advance for a while.
+    // Basic freeze & buffering/prepare stall watchdog: restart if position doesn't advance or buffering/prepare hangs.
+    private static final long NATIVE_STALL_TIMEOUT_MS = 15_000L;
     private long lastPositionMs = -1;
     private long lastPositionChangedAtMs = 0;
+    private long waitingSinceMs = 0;
     private final Runnable watchdog = new Runnable() {
         @Override
         public void run() {
-            if (mediaPlayer == null || !prepared) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (mediaPlayer == null) {
+                waitingSinceMs = 0;
                 mainHandler.postDelayed(this, 2000);
                 return;
             }
@@ -209,9 +213,23 @@ public class NativePlayerActivity extends Activity {
                     }
                 }
 
-                if (started && mediaPlayer.isPlaying()) {
+                boolean playing = prepared && started && mediaPlayer.isPlaying();
+                if (!prepared || isBuffering || !playing) {
+                    if (waitingSinceMs <= 0) {
+                        waitingSinceMs = now;
+                    } else if (now - waitingSinceMs > NATIVE_STALL_TIMEOUT_MS
+                            && nativeErrorRetryCount < MAX_NATIVE_RETRIES) {
+                        nativeErrorRetryCount++;
+                        Log.w(TAG, "Watchdog: prepare/buffering stall > " + NATIVE_STALL_TIMEOUT_MS
+                                + "ms; restarting (" + nativeErrorRetryCount + "/" + MAX_NATIVE_RETRIES + ")");
+                        waitingSinceMs = 0;
+                        restartPlayback();
+                        mainHandler.postDelayed(this, 4000);
+                        return;
+                    }
+                } else {
+                    waitingSinceMs = 0;
                     long pos = mediaPlayer.getCurrentPosition();
-                    long now = android.os.SystemClock.elapsedRealtime();
                     if (lastPositionMs < 0) {
                         lastPositionMs = pos;
                         lastPositionChangedAtMs = now;
@@ -446,7 +464,7 @@ public class NativePlayerActivity extends Activity {
     }
 
     private int nativeErrorRetryCount = 0;
-    private static final int MAX_NATIVE_RETRIES = 2;
+    private static final int MAX_NATIVE_RETRIES = 8;
 
     private final AudioManager.OnAudioFocusChangeListener audioFocusListener = focusChange -> {
         if (mediaPlayer == null) return;
@@ -489,6 +507,7 @@ public class NativePlayerActivity extends Activity {
         bufferingDebounceActive = false;
         lastPositionMs = -1;
         lastPositionChangedAtMs = 0;
+        waitingSinceMs = android.os.SystemClock.elapsedRealtime();
 
         Log.i(TAG, "Starting native playback: " + title + " / " + url);
 
@@ -501,7 +520,6 @@ public class NativePlayerActivity extends Activity {
 
             mp.setOnPreparedListener(player -> {
                 prepared = true;
-                nativeErrorRetryCount = 0;
                 // Keep loading visible until we actually see video rendering (for internet streams).
                 if (loadingHelper == null && loading != null) loading.setVisibility(View.GONE);
                 try {
@@ -546,6 +564,8 @@ public class NativePlayerActivity extends Activity {
                     }
                 } else if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
                     firstVideoFrameRendered = true;
+                    nativeErrorRetryCount = 0;
+                    waitingSinceMs = 0;
                     // Standard UX: hide loading when the first frame is actually being rendered.
                     // Do this unconditionally; some devices never report BUFFERING_END.
                     isBuffering = false;
@@ -575,7 +595,9 @@ public class NativePlayerActivity extends Activity {
                         nativeErrorRetryCount++;
                         Log.w(TAG, "Native error retry " + nativeErrorRetryCount + "/" + MAX_NATIVE_RETRIES);
                     }
-                    long delayMs = (what == MediaPlayer.MEDIA_ERROR_SERVER_DIED) ? 500L : 1800L;
+                    long delayMs = (what == MediaPlayer.MEDIA_ERROR_SERVER_DIED)
+                            ? 500L
+                            : (nativeErrorRetryCount == 1 ? 1500L : (nativeErrorRetryCount == 2 ? 3000L : 5000L));
                     mainHandler.postDelayed(() -> {
                         try {
                             SurfaceHolder sh = surfaceView != null ? surfaceView.getHolder() : null;
@@ -605,6 +627,14 @@ public class NativePlayerActivity extends Activity {
             });
 
             mp.setOnCompletionListener(player -> {
+                int dur = 0;
+                try { dur = player.getDuration(); } catch (Throwable ignored) {}
+                if (dur <= 0 && nativeErrorRetryCount < MAX_NATIVE_RETRIES && !isFinishing()) {
+                    nativeErrorRetryCount++;
+                    Log.w(TAG, "Live stream EOF/completion; reconnecting (" + nativeErrorRetryCount + "/" + MAX_NATIVE_RETRIES + ")");
+                    mainHandler.postDelayed(this::restartPlayback, 1500L);
+                    return;
+                }
                 Log.i(TAG, "Playback completed");
                 finish();
             });

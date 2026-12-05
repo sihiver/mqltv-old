@@ -214,6 +214,28 @@ public class NativePlayerActivity extends Activity {
                 }
 
                 boolean playing = prepared && started && mediaPlayer.isPlaying();
+                if (playing) {
+                    long pos = mediaPlayer.getCurrentPosition();
+                    if (lastPositionMs >= 0 && pos != lastPositionMs) {
+                        // Presentation clock is actively advancing (e.g. HiSilicon live stream with
+                        // underrun=0 that emitted a spurious 701 without 702). Clear stale buffering state.
+                        lastPositionMs = pos;
+                        lastPositionChangedAtMs = now;
+                        waitingSinceMs = 0;
+                        if (isBuffering) {
+                            isBuffering = false;
+                            bufferingDebounceActive = false;
+                            mainHandler.removeCallbacks(showBufferingIfStillBuffering);
+                            showLoading(false);
+                        }
+                        if (firstVideoFrameRendered && audioMuted) {
+                            setMuted(false);
+                        }
+                        mainHandler.postDelayed(this, 2000);
+                        return;
+                    }
+                }
+
                 if (!prepared || isBuffering || !playing) {
                     if (waitingSinceMs <= 0) {
                         waitingSinceMs = now;
@@ -237,8 +259,9 @@ public class NativePlayerActivity extends Activity {
                         lastPositionMs = pos;
                         lastPositionChangedAtMs = now;
                     } else {
-                        // stuck
-                        if (now - lastPositionChangedAtMs > 12000) {
+                        // On live MPEG-TS/HLS streams some Stagefright/HiSilicon builds report a constant
+                        // getCurrentPosition() (e.g. 0) even while playing; only treat as frozen if pos > 0.
+                        if (pos > 0 && now - lastPositionChangedAtMs > 12000) {
                             Log.w(TAG, "Watchdog: playback appears stuck, restarting...");
                             restartPlayback();
                             // Give it some time before checking again.
@@ -541,6 +564,13 @@ public class NativePlayerActivity extends Activity {
 
             mp.setOnInfoListener((player, what, extra) -> {
                 if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                    // With HiSilicon underrun=0 (cmd 316/5316), avplay keeps rendering real-time live video
+                    // without pausing, yet HiMediaPlayer emits a one-way 701 at ~2s (without 702) whenever
+                    // the live buffer stays below the 512 KB VOD threshold. Ignore it once video is rendering.
+                    if (isHiSiliconMspDevice() && firstVideoFrameRendered) {
+                        Log.d(TAG, "Ignoring HiSilicon live post-render BUFFERING_START (underrun=0)");
+                        return false;
+                    }
                     isBuffering = true;
                     mainHandler.removeCallbacks(showBufferingIfStillBuffering);
                     setMuted(true);
@@ -587,6 +617,15 @@ public class NativePlayerActivity extends Activity {
 
             mp.setOnErrorListener((player, what, extra) -> {
                 Log.e(TAG, "MediaPlayer error what=" + what + " extra=" + extra);
+                // On WiFi / internet streams where legacy Stagefright/HiMediaPlayer fails (e.g. TLS 1.2 HTTPS,
+                // HLS/TS probe timeout over WiFi, or network switch from LAN to WiFi), re-resolve fresh stream
+                // info on retry 2 and fall back to ExoPlayer if Native still cannot open the stream.
+                int currentChannelId = getIntent().getIntExtra(Constants.EXTRA_CHANNEL_ID, 0);
+                if (what != MediaPlayer.MEDIA_ERROR_SERVER_DIED && nativeErrorRetryCount >= 2 && !firstVideoFrameRendered) {
+                    Log.w(TAG, "Native failed repeatedly before first frame (likely WiFi/HTTPS); falling back to ExoPlayer");
+                    fallbackToExoPlayer();
+                    return true;
+                }
                 // MEDIA_ERROR_SERVER_DIED (100) indicates the native media server died.
                 // In that case we should release and recreate the MediaPlayer instead
                 // of finishing the Activity immediately.
@@ -595,11 +634,20 @@ public class NativePlayerActivity extends Activity {
                         nativeErrorRetryCount++;
                         Log.w(TAG, "Native error retry " + nativeErrorRetryCount + "/" + MAX_NATIVE_RETRIES);
                     }
+                    final boolean refreshUrl = (what != MediaPlayer.MEDIA_ERROR_SERVER_DIED
+                            && nativeErrorRetryCount == 2 && currentChannelId > 0);
                     long delayMs = (what == MediaPlayer.MEDIA_ERROR_SERVER_DIED)
                             ? 500L
-                            : (nativeErrorRetryCount == 1 ? 1500L : (nativeErrorRetryCount == 2 ? 3000L : 5000L));
+                            : (nativeErrorRetryCount == 1 ? 1500L : (nativeErrorRetryCount == 2 ? 2500L : 5000L));
                     mainHandler.postDelayed(() -> {
                         try {
+                            if (isFinishing()) return;
+                            if (refreshUrl) {
+                                StreamInfoCache.invalidate(currentChannelId);
+                                Channel ch = new Channel(currentChannelId, title != null ? title : "", "", "", true, 0);
+                                performNativeChannelStreamLoad(ch, true);
+                                return;
+                            }
                             SurfaceHolder sh = surfaceView != null ? surfaceView.getHolder() : null;
                             releasePlayer();
                             if (sh != null && !isFinishing()) {
@@ -613,8 +661,7 @@ public class NativePlayerActivity extends Activity {
                     return true;
                 }
 
-                Toast.makeText(NativePlayerActivity.this, "Native player error: " + what, Toast.LENGTH_SHORT).show();
-                finish();
+                fallbackToExoPlayer();
                 return true;
             });
 
@@ -689,10 +736,36 @@ public class NativePlayerActivity extends Activity {
             if (muted) {
                 mp.setVolume(0f, 0f);
             } else {
-                mp.setVolume(1f, 1f);
+                applyNativeAudioChannelBalance(mp);
             }
         } catch (Throwable t) {
             Log.w(TAG, "setVolume failed", t);
+        }
+    }
+
+    private void fallbackToExoPlayer() {
+        if (isFinishing() || url == null || url.trim().isEmpty()) {
+            Toast.makeText(this, "Native player error", Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
+        try {
+            releasePlayer();
+            Intent exoIntent = new Intent(this, PlayerActivity.class);
+            exoIntent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            exoIntent.putExtra(Constants.EXTRA_CHANNEL_ID, getIntent().getIntExtra(Constants.EXTRA_CHANNEL_ID, 0));
+            exoIntent.putExtra(Constants.EXTRA_TITLE, title);
+            exoIntent.putExtra(Constants.EXTRA_URL, url);
+            ChannelPlaybackMeta meta = ChannelPlaybackMeta.fromIntent(getIntent());
+            if (meta != null) {
+                meta.putInIntent(exoIntent);
+            }
+            startActivity(exoIntent);
+            finish();
+        } catch (Throwable t) {
+            Log.e(TAG, "Fallback to ExoPlayer failed", t);
+            Toast.makeText(this, "Native player error", Toast.LENGTH_SHORT).show();
+            finish();
         }
     }
 

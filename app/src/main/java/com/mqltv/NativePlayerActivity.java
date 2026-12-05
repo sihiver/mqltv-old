@@ -5,6 +5,8 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -359,6 +361,7 @@ public class NativePlayerActivity extends Activity {
         if (!SubscriptionGuard.ensureNotExpired(this)) return;
 
         nativeErrorRetryCount = 0;
+        useLocalProxy = false;
         RecentChannelsStore.record(this, channel);
         PresenceReporter.reportOnlineLaunch(this, channel.getTitle(), channel.getUrl());
 
@@ -487,6 +490,7 @@ public class NativePlayerActivity extends Activity {
     }
 
     private int nativeErrorRetryCount = 0;
+    private boolean useLocalProxy = false;
     private static final int MAX_NATIVE_RETRIES = 8;
 
     private final AudioManager.OnAudioFocusChangeListener audioFocusListener = focusChange -> {
@@ -616,29 +620,26 @@ public class NativePlayerActivity extends Activity {
             });
 
             mp.setOnErrorListener((player, what, extra) -> {
-                Log.e(TAG, "MediaPlayer error what=" + what + " extra=" + extra);
-                // On WiFi / internet streams where legacy Stagefright/HiMediaPlayer fails (e.g. TLS 1.2 HTTPS,
-                // HLS/TS probe timeout over WiFi, or network switch from LAN to WiFi), re-resolve fresh stream
-                // info on retry 2 and fall back to ExoPlayer if Native still cannot open the stream.
+                Log.e(TAG, "MediaPlayer error what=" + what + " extra=" + extra + " proxy=" + useLocalProxy);
                 int currentChannelId = getIntent().getIntExtra(Constants.EXTRA_CHANNEL_ID, 0);
-                if (what != MediaPlayer.MEDIA_ERROR_SERVER_DIED && nativeErrorRetryCount >= 2 && !firstVideoFrameRendered) {
-                    Log.w(TAG, "Native failed repeatedly before first frame (likely WiFi/HTTPS); falling back to ExoPlayer");
-                    fallbackToExoPlayer();
-                    return true;
-                }
                 // MEDIA_ERROR_SERVER_DIED (100) indicates the native media server died.
                 // In that case we should release and recreate the MediaPlayer instead
                 // of finishing the Activity immediately.
                 if (what == MediaPlayer.MEDIA_ERROR_SERVER_DIED || nativeErrorRetryCount < MAX_NATIVE_RETRIES) {
                     if (what != MediaPlayer.MEDIA_ERROR_SERVER_DIED) {
                         nativeErrorRetryCount++;
-                        Log.w(TAG, "Native error retry " + nativeErrorRetryCount + "/" + MAX_NATIVE_RETRIES);
+                        // Immediately route through LocalStreamProxy (OkHttp + Conscrypt) on retry
+                        // so WiFi / TLS 1.2 HTTPS / DNS / custom-header quirks in mediaserver are bypassed
+                        // while keeping smooth hardware Native decoding (no ExoPlayer frame drops on EC6108V8).
+                        useLocalProxy = true;
+                        Log.w(TAG, "Native error retry " + nativeErrorRetryCount + "/" + MAX_NATIVE_RETRIES + " (via LocalStreamProxy)");
                     }
                     final boolean refreshUrl = (what != MediaPlayer.MEDIA_ERROR_SERVER_DIED
-                            && nativeErrorRetryCount == 2 && currentChannelId > 0);
+                            && (nativeErrorRetryCount == 2 || nativeErrorRetryCount == 5)
+                            && currentChannelId > 0);
                     long delayMs = (what == MediaPlayer.MEDIA_ERROR_SERVER_DIED)
                             ? 500L
-                            : (nativeErrorRetryCount == 1 ? 1500L : (nativeErrorRetryCount == 2 ? 2500L : 5000L));
+                            : (nativeErrorRetryCount == 1 ? 1000L : (nativeErrorRetryCount == 2 ? 2000L : 4000L));
                     mainHandler.postDelayed(() -> {
                         try {
                             if (isFinishing()) return;
@@ -661,7 +662,15 @@ public class NativePlayerActivity extends Activity {
                     return true;
                 }
 
-                fallbackToExoPlayer();
+                // On EC6108V8 (or explicit Native mode), do not dump into ExoPlayer where PAFF/H264 frame-drops.
+                if (!DeviceQuirks.isHuaweiEc6108v8()
+                        && PlaybackPrefs.getPlayerMode(NativePlayerActivity.this) == PlaybackPrefs.PLAYER_MODE_AUTO) {
+                    fallbackToExoPlayer();
+                    return true;
+                }
+
+                Toast.makeText(NativePlayerActivity.this, "Gagal memutar stream (Native error: " + what + ")", Toast.LENGTH_SHORT).show();
+                finish();
                 return true;
             });
 
@@ -688,13 +697,26 @@ public class NativePlayerActivity extends Activity {
 
             mp.setDisplay(holder);
 
-            Uri uri = Uri.parse(url);
             ChannelPlaybackMeta meta = ChannelPlaybackMeta.fromIntent(getIntent());
             Map<String, String> headers = VisionPlusPlayback.mergedStreamHeaders(meta);
-            if (headers != null && !headers.isEmpty()) {
-                mp.setDataSource(getApplicationContext(), uri, headers);
+            if (shouldUseLocalProxy(url)) {
+                LocalStreamProxy proxy = LocalStreamProxy.getInstance();
+                if (proxy != null) {
+                    String proxiedUrl = proxy.wrapUrl(url, headers);
+                    Log.i(TAG, "Routing native playback via LocalStreamProxy: " + proxiedUrl);
+                    mp.setDataSource(getApplicationContext(), Uri.parse(proxiedUrl));
+                } else if (headers != null && !headers.isEmpty()) {
+                    mp.setDataSource(getApplicationContext(), Uri.parse(url), headers);
+                } else {
+                    mp.setDataSource(getApplicationContext(), Uri.parse(url));
+                }
             } else {
-                mp.setDataSource(getApplicationContext(), uri);
+                Uri uri = Uri.parse(url);
+                if (headers != null && !headers.isEmpty()) {
+                    mp.setDataSource(getApplicationContext(), uri, headers);
+                } else {
+                    mp.setDataSource(getApplicationContext(), uri);
+                }
             }
 
             // For some legacy devices, preparing async is safer.
@@ -847,16 +869,50 @@ public class NativePlayerActivity extends Activity {
         }
     }
 
+    private boolean isWifiConnected() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                NetworkInfo ni = cm.getActiveNetworkInfo();
+                return ni != null && ni.isConnected() && ni.getType() == ConnectivityManager.TYPE_WIFI;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private boolean shouldUseLocalProxy(@Nullable String rawUrl) {
+        if (rawUrl == null) return false;
+        String trimmed = rawUrl.trim().toLowerCase(java.util.Locale.US);
+        if (trimmed.startsWith("http://127.0.0.1:") || trimmed.startsWith("file:") || trimmed.startsWith("content:")) {
+            return false;
+        }
+        if (useLocalProxy) {
+            return true;
+        }
+        // Legacy Stagefright / HiSilicon HiMediaPlayer (API <= 21) lacks TLS 1.2/Conscrypt for HTTPS,
+        // and on EC6108V8 WiFi (wlan0) its native C HTTP/DNS stack frequently fails prepare/segments.
+        if (trimmed.startsWith("https://") && (Build.VERSION.SDK_INT <= 21 || isHiSiliconMspDevice())) {
+            return true;
+        }
+        if ((Build.VERSION.SDK_INT <= 19 || isHiSiliconMspDevice()) && isWifiConnected()) {
+            return true;
+        }
+        return false;
+    }
+
     private void applyHiSiliconLiveBufferConfig(MediaPlayer mp) {
         if (mp == null || !isHiSiliconMspDevice()) return;
         try {
             java.lang.reflect.Method newRequest = MediaPlayer.class.getMethod("newRequest");
             java.lang.reflect.Method invoke = MediaPlayer.class.getMethod("invoke", Parcel.class, Parcel.class);
-            // 1. Switch buffer thresholds to byte-size mode (KB): Total=8192 KB, Start=128 KB,
-            //    Enough=512 KB, TimeOut=15000 ms (avoids broken MPEG-TS duration=0 / audio-only bps math).
+            boolean wifi = isWifiConnected();
+            int startKb = wifi ? 256 : 128;
+            int enoughKb = wifi ? 768 : 512;
+            // 1. Switch buffer thresholds to byte-size mode (KB): Total=8192 KB, Start=128/256 KB,
+            //    Enough=512/768 KB, TimeOut=15000 ms (avoids broken MPEG-TS duration=0 / audio-only bps math).
             invokeHiPlayerCommandCompat(mp, newRequest, invoke,
                     HISI_V2_CMD_SET_BUFFER_SIZE_CONFIG, HISI_V1_CMD_SET_BUFFER_SIZE_CONFIG,
-                    8192, 128, 512, 15000);
+                    8192, startKb, enoughKb, 15000);
             // 2. Disable post-preroll underrun avplay pause AFTER buffer config so live streams
             //    never pause avplay at playtime=3s waiting for a 5s-12s VOD buffer.
             invokeHiPlayerCommandCompat(mp, newRequest, invoke,

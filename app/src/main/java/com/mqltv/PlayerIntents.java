@@ -250,15 +250,6 @@ public final class PlayerIntents {
 
         boolean isDash = (meta != null && meta.preferDashSource(streamUrl))
                 || (streamUrl != null && streamUrl.toLowerCase(java.util.Locale.US).contains(".mpd"));
-        boolean isLegacyHttpsUnsupportedInNative = android.os.Build.VERSION.SDK_INT <= 19
-                && streamUrl != null
-                && streamUrl.trim().toLowerCase(java.util.Locale.US).startsWith("https://");
-
-        // Android 4.2/4.4 Stagefright/HiMediaPlayer (e.g. EC6108V8 libtlsadp.so) only supports TLS 1.0
-        // and fails on modern HTTPS streams (common on internet/WiFi); route HTTPS to ExoPlayer + Conscrypt.
-        if (isLegacyHttpsUnsupportedInNative) {
-            return PlayerActivity.class;
-        }
 
         int mode = PlaybackPrefs.getPlayerMode(context);
         if (mode == PlaybackPrefs.PLAYER_MODE_VLC) return VlcPlayerActivity.class;
@@ -268,7 +259,8 @@ public final class PlayerIntents {
         }
 
         // AUTO mode on legacy STBs where hardware Stagefright/HiMediaPlayer outperforms Media3 PAFF TS:
-        // NativePlayerActivity already forwards custom HTTP headers via setDataSource(ctx, uri, headers).
+        // HTTPS & WiFi streams are transparently tunnelled via LocalStreamProxy (OkHttp + Conscrypt)
+        // so EC6108V8 / B760H keep smooth Native hardware decoding without ExoPlayer frame drops.
         if (!isDash && android.os.Build.VERSION.SDK_INT <= 19
                 && (DeviceQuirks.isHuaweiEc6108v8() || DeviceQuirks.isZteB760H())) {
             return NativePlayerActivity.class;

@@ -78,7 +78,15 @@ public class AccountActivity extends FragmentActivity {
 
         if (btnLogout != null) {
             btnLogout.setOnClickListener(v -> {
-                AuthPrefs.clear(getApplicationContext());
+                final android.content.Context appCtx = getApplicationContext();
+                final String baseUrl = AuthPrefs.getBaseUrl(appCtx);
+                final String accessToken = AuthPrefs.getAccessToken(appCtx);
+                final String refreshToken = AuthPrefs.getRefreshToken(appCtx);
+
+                PresenceReporter.sendOfflineWithToken(appCtx, baseUrl, accessToken);
+                notifyBackendLogoutAsync(baseUrl, accessToken, refreshToken);
+
+                AuthPrefs.clear(appCtx);
                 Intent i = new Intent(AccountActivity.this, LoginActivity.class);
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
                 startActivity(i);
@@ -131,6 +139,37 @@ public class AccountActivity extends FragmentActivity {
                 status.setBackgroundResource(R.drawable.account_badge_active);
             }
         }
+    }
+
+    private static void notifyBackendLogoutAsync(String baseUrl, String accessToken, String refreshToken) {
+        if (baseUrl == null || baseUrl.trim().isEmpty()) return;
+        final String cleanBase = baseUrl.trim().replaceAll("/+$", "");
+        final String cleanAccess = accessToken != null ? accessToken.trim() : "";
+        final String cleanRefresh = refreshToken != null ? refreshToken.trim() : "";
+        if (cleanAccess.isEmpty() && cleanRefresh.isEmpty()) return;
+
+        new Thread(() -> {
+            try {
+                org.json.JSONObject payload = new org.json.JSONObject();
+                if (!cleanRefresh.isEmpty()) {
+                    payload.put("refreshToken", cleanRefresh);
+                }
+                okhttp3.Request.Builder reqBuilder = new okhttp3.Request.Builder()
+                        .url(cleanBase + "/api/auth/logout")
+                        .post(okhttp3.RequestBody.create(
+                                okhttp3.MediaType.parse("application/json; charset=utf-8"),
+                                payload.toString()))
+                        .header("Accept", "application/json")
+                        .header("User-Agent", "MQLTV/1.0");
+                if (!cleanAccess.isEmpty()) {
+                    reqBuilder.header("Authorization", "Bearer " + cleanAccess);
+                }
+                try (okhttp3.Response ignored = NetworkClient.getStreamClient().newCall(reqBuilder.build()).execute()) {
+                    // Best-effort revocation on backend
+                }
+            } catch (Throwable ignored) {
+            }
+        }).start();
     }
 
     private void normalizeTvDensity() {

@@ -33,4 +33,18 @@ public final class LoginGuard {
         });
         return false;
     }
+
+    /**
+     * Navigates to LoginActivity and clears active task stack (stopping any active player)
+     * when a session is explicitly revoked/banned by backend.
+     */
+    public static void forceLogoutToLogin(Context context) {
+        if (context == null) return;
+        final Context app = context.getApplicationContext();
+        new Handler(Looper.getMainLooper()).post(() -> {
+            Intent i = new Intent(app, LoginActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            app.startActivity(i);
+        });
+    }
 }

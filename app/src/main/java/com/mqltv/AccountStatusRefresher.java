@@ -59,7 +59,6 @@ public final class AccountStatusRefresher {
             try {
                 Request req = new Request.Builder()
                         .url(url)
-                        .addHeader("Authorization", "Bearer " + appKey)
                         .get()
                         .build();
                 try (Response resp = NetworkClient.getClient().newCall(req).execute()) {

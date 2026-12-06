@@ -195,14 +195,12 @@ public final class NetworkClient {
             if (APP_CONTEXT == null) return null;
             if (!AuthPrefs.isLoggedIn(APP_CONTEXT)) return null;
 
-            String refreshToken = AuthPrefs.getRefreshToken(APP_CONTEXT);
             String baseUrl = AuthPrefs.getBaseUrl(APP_CONTEXT);
-            String username = AuthPrefs.getUsername(APP_CONTEXT);
-            String password = AuthPrefs.getPassword(APP_CONTEXT);
-
             if (baseUrl.trim().isEmpty()) return null;
 
             synchronized (NetworkClient.class) {
+                if (!AuthPrefs.isLoggedIn(APP_CONTEXT)) return null;
+
                 String currentToken = AuthPrefs.getAccessToken(APP_CONTEXT);
                 String reqAuth = response.request().header("Authorization");
                 if (reqAuth != null && reqAuth.startsWith("Bearer ")) {
@@ -214,11 +212,23 @@ public final class NetworkClient {
                     }
                 }
 
+                String refreshToken = AuthPrefs.getRefreshToken(APP_CONTEXT);
+                String username = AuthPrefs.getUsername(APP_CONTEXT);
+                String password = AuthPrefs.getPassword(APP_CONTEXT);
+
+                // Inspect triggering 401 body safely (without consuming caller's ResponseBody)
+                BackendAuthError triggerError = BackendAuthError.NONE;
+                try {
+                    String peeked = response.peekBody(4096).string();
+                    triggerError = classifyBackendAuthError(response.code(), peeked);
+                } catch (Throwable ignored) {
+                }
+
                 // 1. Try refreshing with refresh token
-                boolean refreshAttempted = false;
-                boolean refreshExplicitlyRejected = false;
+                BackendAuthError refreshError = BackendAuthError.NONE;
+                boolean shouldFallbackToLogin = false;
+
                 if (!refreshToken.trim().isEmpty()) {
-                    refreshAttempted = true;
                     try {
                         org.json.JSONObject payload = new org.json.JSONObject();
                         payload.put("refreshToken", refreshToken);
@@ -232,8 +242,8 @@ public final class NetworkClient {
                                 .build();
 
                         try (Response refreshResp = getRawClient().newCall(refreshReq).execute()) {
-                            if (refreshResp.isSuccessful() && refreshResp.body() != null) {
-                                String bodyStr = refreshResp.body().string();
+                            String bodyStr = refreshResp.body() != null ? refreshResp.body().string() : "";
+                            if (refreshResp.isSuccessful() && !bodyStr.isEmpty()) {
                                 org.json.JSONObject json = new org.json.JSONObject(bodyStr);
                                 String newToken = json.optString("token", "");
                                 String newRefreshToken = json.optString("refreshToken", json.optString("refresh_token", ""));
@@ -244,64 +254,88 @@ public final class NetworkClient {
                                             .header("Authorization", "Bearer " + newToken)
                                             .build();
                                 }
-                            } else if (refreshResp.code() == 401 || refreshResp.code() == 403) {
-                                refreshExplicitlyRejected = true;
-                            }
-                        }
-                    } catch (Exception e) {
-                        Log.w(TAG, "Automatic token refresh failed: " + e.getMessage());
-                    }
-                }
-
-                // 2. Fallback: Auto-relogin if refresh token expired (e.g. STB off > 90 days)
-                boolean loginAttempted = false;
-                boolean loginExplicitlyRejected = false;
-                if (!username.trim().isEmpty() && !password.isEmpty()) {
-                    loginAttempted = true;
-                    try {
-                        org.json.JSONObject loginPayload = new org.json.JSONObject();
-                        loginPayload.put("email", username.trim());
-                        loginPayload.put("password", password);
-
-                        String loginUrl = joinUrl(baseUrl, "/api/auth/login");
-                        okhttp3.Request loginReq = new okhttp3.Request.Builder()
-                                .url(loginUrl)
-                                .post(okhttp3.RequestBody.create(okhttp3.MediaType.parse("application/json; charset=utf-8"), loginPayload.toString()))
-                                .header("Accept", "application/json")
-                                .header("User-Agent", "MQLTV/1.0")
-                                .build();
-
-                        try (Response loginResp = getRawClient().newCall(loginReq).execute()) {
-                            if (loginResp.isSuccessful() && loginResp.body() != null) {
-                                String bodyStr = loginResp.body().string();
-                                org.json.JSONObject json = new org.json.JSONObject(bodyStr);
-                                String newToken = json.optString("token", "");
-                                String newRefreshToken = json.optString("refreshToken", json.optString("refresh_token", ""));
-                                org.json.JSONObject userObj = json.optJSONObject("user");
-                                String displayName = userObj != null ? userObj.optString("name", "") : "";
-                                String plan = userObj != null ? userObj.optString("plan", "") : "";
-                                String expiresAt = userObj != null ? userObj.optString("expiresAt", "") : "";
-
-                                if (!newToken.trim().isEmpty()) {
-                                    AuthPrefs.setLogin(APP_CONTEXT, username, password, displayName, newToken, newRefreshToken, plan, "", expiresAt);
-                                    return response.request().newBuilder()
-                                            .header("Authorization", "Bearer " + newToken)
-                                            .build();
+                            } else {
+                                refreshError = classifyBackendAuthError(refreshResp.code(), bodyStr);
+                                if (refreshError == BackendAuthError.SESSION_REVOKED
+                                        || refreshError == BackendAuthError.ACCOUNT_BANNED) {
+                                    // Sesi diakhiri manual (Logout Paksa / Ganti Password / Ban di backend):
+                                    // JANGAN auto-relogin menggunakan password tersimpan!
+                                    Log.w(TAG, "Session manually revoked/banned by backend (" + refreshError + "). Logging out.");
+                                    clearAndNavigateToLogin(APP_CONTEXT);
+                                    return null;
                                 }
-                            } else if (loginResp.code() == 401 || loginResp.code() == 403) {
-                                loginExplicitlyRejected = true;
+                                if (refreshError == BackendAuthError.REFRESH_INVALID) {
+                                    // Hanya fallback ke auto-relogin bila tanda tangan refresh token tidak valid
+                                    // (bukan karena proxy/WAF HTML 403 atau gangguan jaringan).
+                                    shouldFallbackToLogin = true;
+                                }
                             }
                         }
                     } catch (Exception e) {
-                        Log.w(TAG, "Auto-relogin fallback failed: " + e.getMessage());
+                        Log.w(TAG, "Automatic token refresh failed (transient): " + e.getMessage());
                     }
+                } else {
+                    // Tidak ada refreshToken tersimpan (sesi versi lama)
+                    if (triggerError == BackendAuthError.SESSION_REVOKED
+                            || triggerError == BackendAuthError.ACCOUNT_BANNED) {
+                        Log.w(TAG, "Session without refreshToken revoked/banned (" + triggerError + "). Logging out.");
+                        clearAndNavigateToLogin(APP_CONTEXT);
+                        return null;
+                    }
+                    shouldFallbackToLogin = true;
                 }
 
-                // If auth is truly rejected by server (not a network timeout) and credentials expired:
-                if (refreshExplicitlyRejected && (!loginAttempted || loginExplicitlyRejected)) {
-                    Log.e(TAG, "Session expired and cannot be restored. Clearing tokens.");
-                    AuthPrefs.clear(APP_CONTEXT);
-                    LoginGuard.ensureLoggedIn(APP_CONTEXT);
+                // 2. Fallback: Auto-relogin hanya bila diperlukan & bukan hasil force-logout/ban
+                if (shouldFallbackToLogin) {
+                    if (!username.trim().isEmpty() && !password.isEmpty()) {
+                        try {
+                            org.json.JSONObject loginPayload = new org.json.JSONObject();
+                            loginPayload.put("email", username.trim());
+                            loginPayload.put("password", password);
+
+                            String loginUrl = joinUrl(baseUrl, "/api/auth/login");
+                            okhttp3.Request loginReq = new okhttp3.Request.Builder()
+                                    .url(loginUrl)
+                                    .post(okhttp3.RequestBody.create(okhttp3.MediaType.parse("application/json; charset=utf-8"), loginPayload.toString()))
+                                    .header("Accept", "application/json")
+                                    .header("User-Agent", "MQLTV/1.0")
+                                    .build();
+
+                            try (Response loginResp = getRawClient().newCall(loginReq).execute()) {
+                                String bodyStr = loginResp.body() != null ? loginResp.body().string() : "";
+                                if (loginResp.isSuccessful() && !bodyStr.isEmpty()) {
+                                    org.json.JSONObject json = new org.json.JSONObject(bodyStr);
+                                    String newToken = json.optString("token", "");
+                                    String newRefreshToken = json.optString("refreshToken", json.optString("refresh_token", ""));
+                                    org.json.JSONObject userObj = json.optJSONObject("user");
+                                    String displayName = userObj != null ? userObj.optString("name", "") : "";
+                                    String plan = userObj != null ? userObj.optString("plan", "") : "";
+                                    String expiresAt = userObj != null ? userObj.optString("expiresAt", "") : "";
+                                    String existingPackages = AuthPrefs.getPackagesRaw(APP_CONTEXT);
+
+                                    if (!newToken.trim().isEmpty()) {
+                                        AuthPrefs.setLogin(APP_CONTEXT, username, password, displayName, newToken, newRefreshToken, plan, existingPackages, expiresAt);
+                                        return response.request().newBuilder()
+                                                .header("Authorization", "Bearer " + newToken)
+                                                .build();
+                                    }
+                                } else {
+                                    BackendAuthError loginError = classifyBackendAuthError(loginResp.code(), bodyStr);
+                                    if (loginError == BackendAuthError.INVALID_CREDENTIALS
+                                            || loginError == BackendAuthError.ACCOUNT_BANNED) {
+                                        Log.e(TAG, "Credentials explicitly rejected by backend (" + loginError + "). Logging out.");
+                                        clearAndNavigateToLogin(APP_CONTEXT);
+                                    }
+                                }
+                            }
+                        } catch (Exception e) {
+                            Log.w(TAG, "Auto-relogin fallback failed (transient): " + e.getMessage());
+                        }
+                    } else if (refreshError == BackendAuthError.REFRESH_INVALID) {
+                        // Refresh token tidak valid dari backend MQL-TV dan password tidak tersimpan
+                        Log.e(TAG, "Refresh token invalid and no stored password available. Logging out.");
+                        clearAndNavigateToLogin(APP_CONTEXT);
+                    }
                 }
             }
             return null;
@@ -312,6 +346,61 @@ public final class NetworkClient {
         }
 
         return builder.build();
+    }
+
+    private enum BackendAuthError {
+        NONE,
+        SESSION_REVOKED,
+        ACCOUNT_BANNED,
+        REFRESH_INVALID,
+        INVALID_CREDENTIALS
+    }
+
+    /**
+     * Membedakan penolakan autentikasi asli dari backend MQL-TV vs respons HTML/proxy/captive portal/WAF
+     * agar STB tidak pernah logout sendiri akibat halaman isolir ISP atau error jaringan sementara.
+     */
+    private static BackendAuthError classifyBackendAuthError(int httpCode, @Nullable String bodyStr) {
+        if (httpCode != 401 && httpCode != 403) {
+            return BackendAuthError.NONE;
+        }
+        if (bodyStr == null) return BackendAuthError.NONE;
+        String trimmed = bodyStr.trim();
+        if (!trimmed.startsWith("{")) {
+            return BackendAuthError.NONE;
+        }
+        try {
+            org.json.JSONObject json = new org.json.JSONObject(trimmed);
+            String code = json.optString("code", "").trim().toUpperCase(java.util.Locale.US);
+            String err = json.optString("error", "").trim().toLowerCase(java.util.Locale.US);
+
+            if ("SESSION_REVOKED".equals(code)
+                    || err.contains("sesi telah diakhiri")
+                    || err.contains("sesi telah berakhir")) {
+                return BackendAuthError.SESSION_REVOKED;
+            }
+            if ("ACCOUNT_BANNED".equals(code)
+                    || err.contains("akun ini telah diblokir")) {
+                return BackendAuthError.ACCOUNT_BANNED;
+            }
+            if ("INVALID_CREDENTIALS".equals(code)
+                    || err.contains("email atau password salah")) {
+                return BackendAuthError.INVALID_CREDENTIALS;
+            }
+            if ("REFRESH_INVALID".equals(code)
+                    || err.contains("refresh token tidak valid")) {
+                return BackendAuthError.REFRESH_INVALID;
+            }
+        } catch (Throwable ignored) {
+        }
+        return BackendAuthError.NONE;
+    }
+
+    private static void clearAndNavigateToLogin(Context context) {
+        if (context == null) return;
+        PresenceReporter.clearSessionAndStop(context);
+        AuthPrefs.clear(context);
+        LoginGuard.forceLogoutToLogin(context);
     }
 
     private static int responseCount(Response response) {

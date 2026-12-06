@@ -66,12 +66,10 @@ public final class ChannelStreamResolver {
     public static Call newStreamCall(@NonNull Context context, int channelId) {
         Context appCtx = context.getApplicationContext();
         String baseUrl = AuthPrefs.getBaseUrl(appCtx);
-        String token = AuthPrefs.getAccessToken(appCtx);
         String url = baseUrl + "/api/channels/" + channelId + "/stream";
         Request req = new Request.Builder()
                 .url(url)
                 .header("User-Agent", "MQLTV/1.0")
-                .header("Authorization", "Bearer " + token)
                 .build();
         return NetworkClient.getClient().newCall(req);
     }

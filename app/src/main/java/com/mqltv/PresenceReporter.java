@@ -108,6 +108,51 @@ public final class PresenceReporter {
         send(context.getApplicationContext(), "offline", null, null);
     }
 
+    /**
+     * Immediately stops periodic heartbeat timers when session is logged out or revoked.
+     */
+    public static void clearSessionAndStop(Context context) {
+        if (context != null) {
+            AppContextHolder.init(context);
+        }
+        MAIN.removeCallbacks(HEARTBEAT);
+        hbTitle = null;
+        hbUrl = null;
+        lastOnlineAtMs = 0L;
+    }
+
+    /**
+     * Best-effort fire-and-forget offline signal using a captured token prior to AuthPrefs.clear().
+     */
+    public static void sendOfflineWithToken(Context context, String baseUrl, String accessToken) {
+        clearSessionAndStop(context);
+        if (baseUrl == null || baseUrl.trim().isEmpty()) return;
+        if (accessToken == null || accessToken.trim().isEmpty()) return;
+
+        final String endpoint = joinUrl(baseUrl, "/public/presence").trim();
+        if (endpoint.isEmpty()) return;
+        final String token = accessToken.trim();
+
+        NetworkExecutors.io().execute(() -> {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("appKey", token);
+                payload.put("status", "offline");
+
+                Request req = new Request.Builder()
+                        .url(endpoint)
+                        .post(RequestBody.create(JSON, payload.toString()))
+                        .header("Authorization", "Bearer " + token)
+                        .header("Accept", "application/json")
+                        .build();
+                try (Response ignored = NetworkClient.getStreamClient().newCall(req).execute()) {
+                    // Best-effort
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
     private static boolean sleepBeforeRetry(int attempt) {
         if (attempt >= SEND_RETRY_COUNT) return false;
         try {
@@ -137,8 +182,11 @@ public final class PresenceReporter {
             while (attempt < SEND_RETRY_COUNT) {
                 attempt++;
                 try {
+                    String currentKey = AuthPrefs.getAccessToken(context);
+                    if (currentKey == null || currentKey.trim().isEmpty()) return;
+
                     JSONObject payload = new JSONObject();
-                    payload.put("appKey", appKey);
+                    payload.put("appKey", currentKey);
                     payload.put("status", status);
                     if (channelTitle != null) payload.put("channelTitle", channelTitle);
                     if (channelUrl != null) payload.put("channelUrl", channelUrl);

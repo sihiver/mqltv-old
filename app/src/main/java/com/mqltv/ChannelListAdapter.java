@@ -37,7 +37,6 @@ public class ChannelListAdapter extends RecyclerView.Adapter<ChannelListAdapter.
             if (!LoginGuard.ensureLoggedIn(v.getContext())) return;
             if (!SubscriptionGuard.ensureNotExpired(v.getContext())) return;
             RecentChannelsStore.record(v.getContext(), c);
-            PresenceReporter.reportOnlineLaunch(v.getContext(), c.getTitle(), c.getUrl());
             PlayerIntents.launchPlayer(v.getContext(), c);
         });
     }

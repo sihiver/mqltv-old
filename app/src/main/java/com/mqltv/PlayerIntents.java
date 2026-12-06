@@ -113,6 +113,11 @@ public final class PlayerIntents {
         if (!(context instanceof Activity)) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         }
+        boolean isInternal = intent.getComponent() != null
+                && context.getPackageName().equals(intent.getComponent().getPackageName());
+        if (!isInternal) {
+            PresenceReporter.startExternalPlayback(context, channel.getTitle(), streamUrl);
+        }
         context.startActivity(intent);
         if (context instanceof Activity) {
             ((Activity) context).overridePendingTransition(0, 0);

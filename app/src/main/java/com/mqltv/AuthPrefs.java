@@ -16,6 +16,7 @@ public final class AuthPrefs {
     private static final String KEY_PLAN = "auth_plan";
     private static final String KEY_PACKAGES = "auth_packages";
     private static final String KEY_EXPIRES_AT = "auth_expires_at";
+    private static final String KEY_SUBSCRIPTION_ACTIVE = "auth_subscription_active";
     private static final String KEY_LAST_STATUS_REFRESH = "auth_last_status_refresh";
 
     // Default backend endpoint; user can override in login screen.
@@ -86,6 +87,31 @@ public final class AuthPrefs {
 
     public static String getExpiresAt(Context context) {
         return sp(context).getString(KEY_EXPIRES_AT, "");
+    }
+
+    /**
+     * Returns explicit server subscriptionActive state if known (Boolean.TRUE / Boolean.FALSE),
+     * or null if not yet synced from backend.
+     */
+    public static Boolean getSubscriptionActive(Context context) {
+        String v = sp(context).getString(KEY_SUBSCRIPTION_ACTIVE, "");
+        if ("true".equalsIgnoreCase(v)) return Boolean.TRUE;
+        if ("false".equalsIgnoreCase(v)) return Boolean.FALSE;
+        return null;
+    }
+
+    public static void setSubscriptionActive(Context context, Boolean active) {
+        SharedPreferences.Editor editor = sp(context).edit();
+        if (active == null) {
+            editor.remove(KEY_SUBSCRIPTION_ACTIVE);
+        } else {
+            editor.putString(KEY_SUBSCRIPTION_ACTIVE, active ? "true" : "false");
+        }
+        editor.apply();
+    }
+
+    public static void setExpiresAt(Context context, String expiresAt) {
+        sp(context).edit().putString(KEY_EXPIRES_AT, expiresAt == null ? "" : expiresAt.trim()).apply();
     }
 
     public static void setLogin(Context context, String username, String displayName, String token, String refreshToken, String plan, String packagesRaw, String expiresAt) {
@@ -165,6 +191,7 @@ public final class AuthPrefs {
                 .remove(KEY_PLAN)
                 .remove(KEY_PACKAGES)
                 .remove(KEY_EXPIRES_AT)
+                .remove(KEY_SUBSCRIPTION_ACTIVE)
                 .remove(KEY_LAST_STATUS_REFRESH)
                 .apply();
     }

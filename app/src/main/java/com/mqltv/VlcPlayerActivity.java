@@ -386,7 +386,7 @@ public class VlcPlayerActivity extends FragmentActivity {
         }
 
         requestAudioFocus();
-        PresenceReporter.startPlayback(getApplicationContext(), title, url);
+        PresenceReporter.startPlayback(getApplicationContext(), this, title, url);
         if (loadingHelper != null) {
             loadingHelper.setStreamUrl(url);
             loadingHelper.scheduleShow();
@@ -773,8 +773,8 @@ public class VlcPlayerActivity extends FragmentActivity {
     protected void onStop() {
         super.onStop();
         uiHandler.removeCallbacks(accessTick);
-        if (isFinishing()) {
-            PresenceReporter.stopPlayback(getApplicationContext());
+        if (!isChangingConfigurations()) {
+            PresenceReporter.stopPlayback(getApplicationContext(), this);
         }
         releasePlayer();
     }
@@ -973,7 +973,6 @@ public class VlcPlayerActivity extends FragmentActivity {
         uiHandler.removeCallbacks(vlcRetryRunnable);
 
         RecentChannelsStore.record(this, channel);
-        PresenceReporter.reportOnlineLaunch(this, channel.getTitle(), channel.getUrl());
 
         if (channelOverlay != null) {
             channelOverlay.setCurrentChannelId(channel.getId());
@@ -1085,7 +1084,7 @@ public class VlcPlayerActivity extends FragmentActivity {
         getIntent().putExtra(Constants.EXTRA_URL, streamUrl);
         ChannelPlaybackMeta.putOrClearInIntent(getIntent(), meta);
 
-        PresenceReporter.startPlayback(getApplicationContext(), targetTitle, streamUrl);
+        PresenceReporter.startPlayback(getApplicationContext(), this, targetTitle, streamUrl);
         if (loadingHelper != null) {
             loadingHelper.setStreamUrl(streamUrl);
             loadingHelper.scheduleShow();

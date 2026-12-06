@@ -397,7 +397,7 @@ public class PlayerActivity extends FragmentActivity {
             channelOverlay.showQuickInfoBannerForChannelId(currentId);
         }
 
-        PresenceReporter.startPlayback(getApplicationContext(), title, url);
+        PresenceReporter.startPlayback(getApplicationContext(), this, title, url);
         if (loadingHelper != null) {
             loadingHelper.setStreamUrl(url);
             loadingHelper.scheduleShow();
@@ -885,7 +885,6 @@ public class PlayerActivity extends FragmentActivity {
         idleHandler.removeCallbacks(retryRunnable);
 
         RecentChannelsStore.record(this, channel);
-        PresenceReporter.reportOnlineLaunch(this, channel.getTitle(), channel.getUrl());
 
         if (channelOverlay != null) {
             channelOverlay.setCurrentChannelId(channel.getId());
@@ -992,7 +991,7 @@ public class PlayerActivity extends FragmentActivity {
         getIntent().putExtra(Constants.EXTRA_URL, streamUrl);
         ChannelPlaybackMeta.putOrClearInIntent(getIntent(), meta);
 
-        PresenceReporter.startPlayback(getApplicationContext(), targetTitle, streamUrl);
+        PresenceReporter.startPlayback(getApplicationContext(), this, targetTitle, streamUrl);
         if (loadingHelper != null) {
             loadingHelper.setStreamUrl(streamUrl);
             loadingHelper.scheduleShow();
@@ -1048,8 +1047,8 @@ public class PlayerActivity extends FragmentActivity {
     protected void onStop() {
         super.onStop();
         accessHandler.removeCallbacks(accessTick);
-        if (isFinishing()) {
-            PresenceReporter.stopPlayback(getApplicationContext());
+        if (!isChangingConfigurations()) {
+            PresenceReporter.stopPlayback(getApplicationContext(), this);
         }
         releasePlayer();
     }

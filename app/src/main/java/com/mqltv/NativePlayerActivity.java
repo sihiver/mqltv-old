@@ -306,7 +306,7 @@ public class NativePlayerActivity extends Activity {
         channelOverlay.setCurrentChannelId(currentId);
         channelOverlay.showQuickInfoBannerForChannelId(currentId);
 
-        PresenceReporter.startPlayback(getApplicationContext(), title, url);
+        PresenceReporter.startPlayback(getApplicationContext(), this, title, url);
         if (loadingHelper != null) {
             loadingHelper.setStreamUrl(url);
         }
@@ -363,7 +363,6 @@ public class NativePlayerActivity extends Activity {
         nativeErrorRetryCount = 0;
         useLocalProxy = false;
         RecentChannelsStore.record(this, channel);
-        PresenceReporter.reportOnlineLaunch(this, channel.getTitle(), channel.getUrl());
 
         if (channelOverlay != null) {
             channelOverlay.setCurrentChannelId(channel.getId());
@@ -456,7 +455,7 @@ public class NativePlayerActivity extends Activity {
         getIntent().putExtra(Constants.EXTRA_URL, streamUrl);
         ChannelPlaybackMeta.putOrClearInIntent(getIntent(), meta);
 
-        PresenceReporter.startPlayback(getApplicationContext(), targetTitle, streamUrl);
+        PresenceReporter.startPlayback(getApplicationContext(), this, targetTitle, streamUrl);
         if (loadingHelper != null) {
             loadingHelper.setStreamUrl(streamUrl);
         }
@@ -473,6 +472,9 @@ public class NativePlayerActivity extends Activity {
         applyNativeVideoDisplay();
         resetIdleTimer();
         if (!PlaybackAccessEnforcer.ensureAccessOrFinish(this, LoginActivity.DEST_LIVE_TV)) return;
+        if (url != null && !url.trim().isEmpty()) {
+            PresenceReporter.startPlayback(getApplicationContext(), this, title, url);
+        }
         mainHandler.removeCallbacks(accessTick);
         mainHandler.post(accessTick);
         if (mediaPlayer == null && surfaceAvailable && surfaceView != null) {
@@ -1213,8 +1215,8 @@ public class NativePlayerActivity extends Activity {
             try { prevCall.cancel(); } catch (Exception ignored) {}
             activeZapCall = null;
         }
-        if (isFinishing()) {
-            PresenceReporter.stopPlayback(getApplicationContext());
+        if (!isChangingConfigurations()) {
+            PresenceReporter.stopPlayback(getApplicationContext(), this);
         }
         releasePlayer();
     }
@@ -1235,9 +1237,7 @@ public class NativePlayerActivity extends Activity {
             channelOverlay = null;
         }
         super.onDestroy();
-        if (isFinishing()) {
-            PresenceReporter.stopPlayback(getApplicationContext());
-        }
+        PresenceReporter.stopPlayback(getApplicationContext(), this);
         mainHandler.removeCallbacks(accessTick);
         mainHandler.removeCallbacks(watchdog);
         releasePlayer();

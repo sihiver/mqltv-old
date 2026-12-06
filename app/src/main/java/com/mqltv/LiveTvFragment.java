@@ -656,6 +656,8 @@ public class LiveTvFragment extends Fragment {
     public void onResume() {
         super.onResume();
         if (appContextRef != null) {
+            PresenceReporter.stopExternalPlaybackIfActive(appContextRef);
+            AccountStatusRefresher.refreshIfDue(appContextRef);
             PlaylistRepository.revalidateIfStaleAsync(appContextRef);
         }
     }

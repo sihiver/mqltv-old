@@ -94,6 +94,7 @@ public class MainActivity extends FragmentActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        PresenceReporter.stopExternalPlaybackIfActive(getApplicationContext());
         AccountStatusRefresher.refreshIfDue(this, () -> {
             androidx.fragment.app.Fragment f = getSupportFragmentManager().findFragmentById(R.id.content_container);
             if (f instanceof LauncherFragment && getApplicationContext() != null) {

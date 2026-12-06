@@ -343,7 +343,7 @@ public class RadioPlayerActivity extends Activity {
                 url = result.streamUrl;
                 getIntent().putExtra(Constants.EXTRA_URL, result.streamUrl);
                 ChannelPlaybackMeta.putOrClearInIntent(getIntent(), result.meta);
-                PresenceReporter.startPlayback(getApplicationContext(), title, url);
+                PresenceReporter.startPlayback(getApplicationContext(), RadioPlayerActivity.this, title, url);
                 MediaSource mediaSource = VisionPlusPlayback.buildMedia3Source(
                         RadioPlayerActivity.this, Uri.parse(url), result.meta);
                 player.setMediaSource(mediaSource);
@@ -395,7 +395,7 @@ public class RadioPlayerActivity extends Activity {
     protected void onStart() {
         super.onStart();
         if (!PlaybackAccessEnforcer.ensureAccessOrFinish(this, LoginActivity.DEST_LIVE_TV)) return;
-        PresenceReporter.startPlayback(getApplicationContext(), title, url);
+        PresenceReporter.startPlayback(getApplicationContext(), RadioPlayerActivity.this, title, url);
         initializePlayer();
     }
 
@@ -439,8 +439,8 @@ public class RadioPlayerActivity extends Activity {
     protected void onStop() {
         super.onStop();
         mainHandler.removeCallbacks(accessTick);
-        if (isFinishing()) {
-            PresenceReporter.stopPlayback(getApplicationContext());
+        if (!isChangingConfigurations()) {
+            PresenceReporter.stopPlayback(getApplicationContext(), this);
         }
         releasePlayer();
     }

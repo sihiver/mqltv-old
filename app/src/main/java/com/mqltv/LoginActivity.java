@@ -274,10 +274,18 @@ public class LoginActivity extends FragmentActivity {
                     String token = json.optString("token", "");
                     String refreshToken = json.optString("refreshToken", "");
 
+                    String serverTime = json.optString("serverTime", "");
+                    long serverMs = SubscriptionGuard.parseRfc3339ToMillis(serverTime);
+                    if (serverMs > 0) {
+                        TimeSync.updateServerTime(serverMs);
+                    }
+
                     JSONObject userObj = json.optJSONObject("user");
                     String displayName = userObj != null ? userObj.optString("name", "") : "";
                     String plan = userObj != null ? userObj.optString("plan", "") : "";
-                    String expiresAt = userObj != null ? userObj.optString("expiresAt", "") : "";
+                    String expiresAt = (userObj != null && !userObj.isNull("expiresAt")) ? userObj.optString("expiresAt", "") : "";
+                    Boolean subActive = (userObj != null && userObj.has("subscriptionActive") && !userObj.isNull("subscriptionActive"))
+                            ? userObj.optBoolean("subscriptionActive", true) : null;
                     String packagesRaw = "";
 
                     if (token.trim().isEmpty()) {
@@ -298,6 +306,9 @@ public class LoginActivity extends FragmentActivity {
                     }
 
                     AuthPrefs.setLogin(appCtx, username, password, displayName, token, refreshToken, plan, packagesRaw, expiresAt);
+                    if (subActive != null) {
+                        AuthPrefs.setSubscriptionActive(appCtx, subActive);
+                    }
                     PlaylistRepository.warmUpAsync(appCtx);
                 }
 

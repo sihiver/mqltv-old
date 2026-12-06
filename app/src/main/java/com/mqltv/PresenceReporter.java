@@ -1,13 +1,14 @@
 package com.mqltv;
 
 import android.content.Context;
-import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 
 import okhttp3.MediaType;
 import okhttp3.Request;
@@ -19,19 +20,29 @@ import okhttp3.Response;
  *
  * Endpoint: POST {baseUrl}/public/presence
  * Body: { appKey, status, channelTitle, channelUrl }
+ *
+ * Uses explicit owner tracking (Activity instance or EXTERNAL_OWNER) instead of time-window guesses
+ * so that:
+ * 1) Pressing HOME (onStop without isFinishing) immediately stops heartbeat and sends "offline".
+ * 2) Pressing BACK quickly (< 3s) immediately stops heartbeat and sends "offline".
+ * 3) Failed stream resolution never leaves a background heartbeat running.
+ * 4) Player-to-player handoff (e.g. Exo -> VLC) never clobbers the new player's active session.
  */
 public final class PresenceReporter {
     private PresenceReporter() {}
 
     private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
 
-    // Heartbeat: keep presence fresh while internal player is open.
     private static final long HEARTBEAT_MS = 30_000L;
     private static final int SEND_RETRY_COUNT = 2;
     private static final long RETRY_BACKOFF_MS = 500L;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final Object LOCK = new Object();
+    private static final Object EXTERNAL_OWNER = new Object();
 
+    private static WeakReference<Object> activeOwnerRef = null;
+    private static volatile boolean externalActive = false;
     private static volatile String hbTitle;
     private static volatile String hbUrl;
     private static volatile long lastOnlineAtMs;
@@ -39,72 +50,130 @@ public final class PresenceReporter {
     private static final Runnable HEARTBEAT = new Runnable() {
         @Override
         public void run() {
-            // Heartbeat only makes sense if we still have a channel.
-            if (hbTitle == null && hbUrl == null) return;
-            // We need a context for prefs; store it as app context via helper call.
+            final String title;
+            final String url;
+            synchronized (LOCK) {
+                Object owner = activeOwnerRef != null ? activeOwnerRef.get() : null;
+                if (!externalActive && owner == null) {
+                    hbTitle = null;
+                    hbUrl = null;
+                    return;
+                }
+                if (hbTitle == null && hbUrl == null) return;
+                title = hbTitle;
+                url = hbUrl;
+            }
             Context ctx = AppContextHolder.get();
             if (ctx != null) {
-                send(ctx, "heartbeat", hbTitle, hbUrl);
+                send(ctx, "heartbeat", title, url);
                 MAIN.postDelayed(this, HEARTBEAT_MS);
             }
         }
     };
 
-    /** Call on channel click (covers external player too). */
-    public static void reportOnlineLaunch(Context context, String channelTitle, String channelUrl) {
+    /** Call only when an external player (e.g. MX Player) is actually launched. */
+    public static void startExternalPlayback(Context context, String channelTitle, String channelUrl) {
         if (context == null) return;
         AppContextHolder.init(context);
 
-        // Stop any previous heartbeat and clear old state before setting new channel.
-        MAIN.removeCallbacks(HEARTBEAT);
-        hbTitle = channelTitle;
-        hbUrl = channelUrl;
+        synchronized (LOCK) {
+            activeOwnerRef = null;
+            externalActive = true;
+            hbTitle = channelTitle;
+            hbUrl = channelUrl;
+            lastOnlineAtMs = SystemClock.elapsedRealtime();
+        }
 
-        // Send "online" and start heartbeat for the new channel.
+        MAIN.removeCallbacks(HEARTBEAT);
         send(context.getApplicationContext(), "online", channelTitle, channelUrl);
-        lastOnlineAtMs = android.os.SystemClock.elapsedRealtime();
-
-        // External player launches won't call startPlayback(), so keep the presence fresh.
         MAIN.postDelayed(HEARTBEAT, HEARTBEAT_MS);
     }
 
-    /** Call from internal player onStart (starts heartbeat). */
+    /** Stops external player presence when user returns to MQLTV UI (Home / Live TV grid). */
+    public static void stopExternalPlaybackIfActive(Context context) {
+        if (context == null) return;
+        AppContextHolder.init(context);
+
+        synchronized (LOCK) {
+            if (!externalActive) return;
+            externalActive = false;
+            hbTitle = null;
+            hbUrl = null;
+            lastOnlineAtMs = 0L;
+        }
+        MAIN.removeCallbacks(HEARTBEAT);
+        send(context.getApplicationContext(), "offline", null, null);
+    }
+
+    /** Backward-compatible overload without explicit owner. */
     public static void startPlayback(Context context, String channelTitle, String channelUrl) {
+        startPlayback(context, null, channelTitle, channelUrl);
+    }
+
+    /** Call from internal player onStart/onResume/channel-switch (starts heartbeat tied to owner). */
+    public static void startPlayback(Context context, Object owner, String channelTitle, String channelUrl) {
         if (context == null) return;
         AppContextHolder.init(context);
 
-        hbTitle = channelTitle;
-        hbUrl = channelUrl;
+        boolean shouldSendOnline = true;
+        long now = SystemClock.elapsedRealtime();
+        synchronized (LOCK) {
+            Object prevOwner = activeOwnerRef != null ? activeOwnerRef.get() : null;
+            boolean sameOwner = (owner != null && owner == prevOwner);
+            boolean sameChannel = safeEquals(hbTitle, channelTitle) && safeEquals(hbUrl, channelUrl);
+            if (sameOwner && sameChannel && (now - lastOnlineAtMs) < 1500L) {
+                shouldSendOnline = false;
+            }
+            activeOwnerRef = owner != null ? new WeakReference<>(owner) : new WeakReference<>(EXTERNAL_OWNER);
+            externalActive = false;
+            hbTitle = channelTitle;
+            hbUrl = channelUrl;
+            if (shouldSendOnline) {
+                lastOnlineAtMs = now;
+            }
+        }
 
-        // Avoid double-send if the launcher already sent an online event seconds ago.
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastOnlineAtMs > 3000) {
+        if (shouldSendOnline) {
             send(context.getApplicationContext(), "online", channelTitle, channelUrl);
-            lastOnlineAtMs = now;
         }
 
         MAIN.removeCallbacks(HEARTBEAT);
         MAIN.postDelayed(HEARTBEAT, HEARTBEAT_MS);
     }
 
-    /** Call from internal player when finishing/closing. */
+    /** Backward-compatible overload without explicit owner. */
     public static void stopPlayback(Context context) {
+        stopPlayback(context, null);
+    }
+
+    /**
+     * Call from internal player onStop (both HOME and BACK/finish).
+     * Only stops & sends offline if no newer player Activity has already taken ownership.
+     */
+    public static void stopPlayback(Context context, Object owner) {
         if (context == null) return;
         AppContextHolder.init(context);
 
-        // If we recently sent an "online" (within a short handoff window),
-        // skip sending an "offline" to avoid a race where the old Activity
-        // sends offline after a new Activity already sent online.
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastOnlineAtMs <= 3000) {
-            // Quick handoff: do not clear heartbeat/state or send offline.
-            return;
+        synchronized (LOCK) {
+            if (externalActive) {
+                return;
+            }
+            Object currentOwner = activeOwnerRef != null ? activeOwnerRef.get() : null;
+            if (currentOwner == null && hbTitle == null && hbUrl == null) {
+                // Already stopped; avoid duplicate offline calls (e.g. onStop followed by onDestroy).
+                return;
+            }
+            if (owner != null && currentOwner != null && currentOwner != EXTERNAL_OWNER && currentOwner != owner) {
+                // Another player Activity already took over (handoff); do not clobber it!
+                return;
+            }
+            activeOwnerRef = null;
+            hbTitle = null;
+            hbUrl = null;
+            lastOnlineAtMs = 0L;
         }
 
         MAIN.removeCallbacks(HEARTBEAT);
-        hbTitle = null;
-        hbUrl = null;
-
         send(context.getApplicationContext(), "offline", null, null);
     }
 
@@ -115,10 +184,14 @@ public final class PresenceReporter {
         if (context != null) {
             AppContextHolder.init(context);
         }
+        synchronized (LOCK) {
+            activeOwnerRef = null;
+            externalActive = false;
+            hbTitle = null;
+            hbUrl = null;
+            lastOnlineAtMs = 0L;
+        }
         MAIN.removeCallbacks(HEARTBEAT);
-        hbTitle = null;
-        hbUrl = null;
-        lastOnlineAtMs = 0L;
     }
 
     /**
@@ -153,6 +226,12 @@ public final class PresenceReporter {
         });
     }
 
+    private static boolean safeEquals(String a, String b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        return a.equals(b);
+    }
+
     private static boolean sleepBeforeRetry(int attempt) {
         if (attempt >= SEND_RETRY_COUNT) return false;
         try {
@@ -175,9 +254,7 @@ public final class PresenceReporter {
         String endpoint = joinUrl(baseUrl, "/public/presence").trim();
         if (endpoint.isEmpty()) return;
 
-        // Fire-and-forget; do not block UI.
         NetworkExecutors.io().execute(() -> {
-            // Retry logic: attempt up to SEND_RETRY_COUNT times if network error occurs.
             int attempt = 0;
             while (attempt < SEND_RETRY_COUNT) {
                 attempt++;
@@ -199,42 +276,35 @@ public final class PresenceReporter {
 
                     try (Response resp = NetworkClient.getClient().newCall(req).execute()) {
                         if (resp.isSuccessful()) {
-                            return; // Success; exit retry loop.
+                            return;
                         }
-                        
-                        // If subscription is expired (403), show Expired screen
-                        if (resp.code() == 403) {
+
+                        if (resp.code() == 403 && !"offline".equals(status)) {
                             String bodyStr = "";
                             if (resp.body() != null) {
                                 try { bodyStr = resp.body().string(); } catch (Exception ignored) {}
                             }
                             if (bodyStr.toLowerCase().contains("subscription tidak aktif") || SubscriptionGuard.isExpired(context)) {
                                 MAIN.post(() -> {
-                                    MAIN.removeCallbacks(HEARTBEAT);
-                                    hbTitle = null;
-                                    hbUrl = null;
+                                    clearSessionAndStop(context);
                                     SubscriptionGuard.showExpired(context);
                                 });
-                                return; // Stop retrying immediately
+                                return;
                             }
                         }
 
                         if (resp.code() == 401) {
-                            return; // Token issue handled automatically by Authenticator; stop retrying this tick without booting user out
+                            return;
                         }
-                        
-                        // Server returned non-2xx; back off before retrying.
+
                         if (!sleepBeforeRetry(attempt)) return;
                     }
                 } catch (IOException e) {
-                    // Network error; back off before retrying.
                     if (!sleepBeforeRetry(attempt)) return;
                 } catch (Throwable ignored) {
-                    // Unexpected error; keep behavior non-fatal but avoid tight retry loop.
                     if (!sleepBeforeRetry(attempt)) return;
                 }
             }
-            // All retries exhausted or other error; silently fail (do not break playback).
         });
     }
 
@@ -248,9 +318,6 @@ public final class PresenceReporter {
         return base + path;
     }
 
-    /**
-     * Small helper to keep an app-context without leaking Activities.
-     */
     private static final class AppContextHolder {
         private static volatile Context app;
 
@@ -266,9 +333,6 @@ public final class PresenceReporter {
         }
     }
 
-    /**
-     * Shared IO executor.
-     */
     private static final class NetworkExecutors {
         private static volatile java.util.concurrent.ExecutorService io;
 

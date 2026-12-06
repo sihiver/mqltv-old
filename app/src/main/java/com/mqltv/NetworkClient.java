@@ -250,6 +250,12 @@ public final class NetworkClient {
 
                                 if (!newToken.trim().isEmpty()) {
                                     AuthPrefs.updateTokens(APP_CONTEXT, newToken, newRefreshToken);
+                                    if (json.has("subscriptionActive") && !json.isNull("subscriptionActive")) {
+                                        AuthPrefs.setSubscriptionActive(APP_CONTEXT, json.optBoolean("subscriptionActive", true));
+                                    }
+                                    if (json.has("expiresAt")) {
+                                        AuthPrefs.setExpiresAt(APP_CONTEXT, json.isNull("expiresAt") ? "" : json.optString("expiresAt", ""));
+                                    }
                                     return response.request().newBuilder()
                                             .header("Authorization", "Bearer " + newToken)
                                             .build();
@@ -310,11 +316,16 @@ public final class NetworkClient {
                                     org.json.JSONObject userObj = json.optJSONObject("user");
                                     String displayName = userObj != null ? userObj.optString("name", "") : "";
                                     String plan = userObj != null ? userObj.optString("plan", "") : "";
-                                    String expiresAt = userObj != null ? userObj.optString("expiresAt", "") : "";
+                                    String expiresAt = (userObj != null && !userObj.isNull("expiresAt")) ? userObj.optString("expiresAt", "") : "";
+                                    Boolean subActive = (userObj != null && userObj.has("subscriptionActive") && !userObj.isNull("subscriptionActive"))
+                                            ? userObj.optBoolean("subscriptionActive", true) : null;
                                     String existingPackages = AuthPrefs.getPackagesRaw(APP_CONTEXT);
 
                                     if (!newToken.trim().isEmpty()) {
                                         AuthPrefs.setLogin(APP_CONTEXT, username, password, displayName, newToken, newRefreshToken, plan, existingPackages, expiresAt);
+                                        if (subActive != null) {
+                                            AuthPrefs.setSubscriptionActive(APP_CONTEXT, subActive);
+                                        }
                                         return response.request().newBuilder()
                                                 .header("Authorization", "Bearer " + newToken)
                                                 .build();

@@ -14,50 +14,71 @@ import androidx.annotation.Nullable;
 import androidx.fragment.app.FragmentActivity;
 
 import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.Locale;
 
 /**
  * Full-screen screen shown when subscription is expired.
- *
- * Optional: if you add drawable named "subscription_expired" (png/webp), it will be displayed.
- * Optional: add res/raw/expired_bg.mp3 for background music.
+ * Automatically polls backend every 10 seconds while open so that once Admin renews
+ * the subscription, this screen closes automatically and restores TV access.
  */
 public class ExpiredActivity extends FragmentActivity {
+
+    private static final long STATUS_POLL_INTERVAL_MS = 10_000L;
 
     private final Handler clockHandler = new Handler(Looper.getMainLooper());
     private TextView clockView;
     private MediaPlayer mediaPlayer;
-
+    private boolean statusCheckInFlight = false;
 
     private final Runnable clockTick = new Runnable() {
         @Override
         public void run() {
             if (clockView != null) {
-                String time = new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date());
+                String time = new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(TimeSync.getDate());
                 clockView.setText(time);
             }
             clockHandler.postDelayed(this, 1000);
         }
     };
 
+    private final Runnable statusPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || !AuthPrefs.isLoggedIn(ExpiredActivity.this)) return;
+            checkRenewalNow();
+            clockHandler.postDelayed(this, STATUS_POLL_INTERVAL_MS);
+        }
+    };
+
+    private void checkRenewalNow() {
+        if (statusCheckInFlight || isFinishing()) return;
+        if (!AuthPrefs.isLoggedIn(this)) return;
+        statusCheckInFlight = true;
+        android.util.Log.d("ExpiredActivity", "Checking subscription renewal status...");
+        AccountStatusRefresher.refresh(this, () -> {
+            statusCheckInFlight = false;
+            if (isFinishing()) return;
+            if (!AuthPrefs.isLoggedIn(ExpiredActivity.this)) {
+                finish();
+                return;
+            }
+            boolean expired = SubscriptionGuard.isExpired(ExpiredActivity.this);
+            android.util.Log.d("ExpiredActivity", "Status check done. still expired=" + expired);
+            if (!expired) {
+                android.util.Log.d("ExpiredActivity", "Subscription renewed! Closing ExpiredActivity.");
+                PlaylistRepository.forceRefreshAsync(getApplicationContext(), null);
+                finish();
+            }
+        });
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
 
-        // Jika admin sudah perpanjang, refresh status dan tutup layar expired.
-        if (AuthPrefs.isLoggedIn(this)) {
-            android.util.Log.d("ExpiredActivity", "onResume: refreshing account status");
-            AccountStatusRefresher.refresh(this, () -> {
-                boolean expired = SubscriptionGuard.isExpired(ExpiredActivity.this);
-                android.util.Log.d("ExpiredActivity", "onResume: refresh done. still expired=" + expired);
-                if (!expired) {
-                    android.util.Log.d("ExpiredActivity", "onResume: finishing because subscription is active");
-                    // Kembali ke layar sebelumnya (grid), bukan paksa ke MainActivity.
-                    finish();
-                }
-            });
-        }
+        // Mulai polling status segera & setiap 10 detik selama layar Expired tampil
+        clockHandler.removeCallbacks(statusPollRunnable);
+        clockHandler.post(statusPollRunnable);
 
         // Mulai jam saat layar aktif kembali
         clockHandler.removeCallbacks(clockTick);
@@ -70,15 +91,15 @@ public class ExpiredActivity extends FragmentActivity {
     @Override
     protected void onPause() {
         super.onPause();
-        // Hentikan jam saat layar tidak terlihat (hemat CPU)
         clockHandler.removeCallbacks(clockTick);
-        // Pause backsound saat layar tidak aktif
+        clockHandler.removeCallbacks(statusPollRunnable);
         stopBacksound();
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        clockHandler.removeCallbacksAndMessages(null);
         releaseBacksound();
     }
 
@@ -89,16 +110,15 @@ public class ExpiredActivity extends FragmentActivity {
             return;
         }
         int resId = getResources().getIdentifier("expired_bg", "raw", getPackageName());
-        if (resId == 0) return; // File tidak ada — lewati saja
+        if (resId == 0) return;
         try {
             mediaPlayer = MediaPlayer.create(this, resId);
             if (mediaPlayer != null) {
                 mediaPlayer.setLooping(true);
-                mediaPlayer.setVolume(0.6f, 0.6f); // Volume 60% kiri & kanan
+                mediaPlayer.setVolume(0.6f, 0.6f);
                 mediaPlayer.start();
             }
         } catch (Exception ignored) {
-            // Jika terjadi error, abaikan saja — layar tetap tampil
         }
     }
 
@@ -127,7 +147,6 @@ public class ExpiredActivity extends FragmentActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_expired);
 
-        // If user is not logged in, go back to login.
         if (!AuthPrefs.isLoggedIn(this)) {
             Intent i = new Intent(this, LoginActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
@@ -138,7 +157,6 @@ public class ExpiredActivity extends FragmentActivity {
 
         clockView = findViewById(R.id.expired_clock);
 
-        // Aktifkan marquee (harus selected = true agar berjalan)
         TextView marquee = findViewById(R.id.expired_marquee);
         if (marquee != null) {
             marquee.setSelected(true);
@@ -160,18 +178,16 @@ public class ExpiredActivity extends FragmentActivity {
         Button btn = findViewById(R.id.expired_btn_refresh);
         if (btn != null) {
             btn.setOnClickListener(v -> {
-                // Kembali ke layar sebelumnya (grid Live TV), bukan reset ke MainActivity.
+                AccountStatusRefresher.refresh(getApplicationContext(), null);
                 finish();
             });
+            btn.requestFocus();
         }
-
-        // TV-friendly focus
-        if (btn != null) btn.requestFocus();
     }
 
     @Override
     public void onBackPressed() {
-        // Tombol back di remote TV → kembali ke layar sebelumnya.
+        AccountStatusRefresher.refresh(getApplicationContext(), null);
         finish();
     }
 }

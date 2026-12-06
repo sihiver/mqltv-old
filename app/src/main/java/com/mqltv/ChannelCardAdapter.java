@@ -147,7 +147,6 @@ public class ChannelCardAdapter extends RecyclerView.Adapter<ChannelCardAdapter.
             }
 
             RecentChannelsStore.record(v.getContext(), fresh);
-            PresenceReporter.reportOnlineLaunch(v.getContext(), fresh.getTitle(), fresh.getUrl());
             PlayerIntents.launchPlayer(v.getContext(), fresh);
         });
 

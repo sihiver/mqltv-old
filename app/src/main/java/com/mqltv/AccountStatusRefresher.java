@@ -72,9 +72,21 @@ public final class AccountStatusRefresher {
                         user = json; // MQLTV2 returns flat object
                     }
 
-                    String expiresAt = user.optString("expiresAt", "");
+                    String serverTime = user.optString("serverTime", json.optString("serverTime", ""));
+                    long serverMs = SubscriptionGuard.parseRfc3339ToMillis(serverTime);
+                    if (serverMs > 0) {
+                        TimeSync.updateServerTime(serverMs);
+                    }
+
+                    String expiresAt = user.isNull("expiresAt") ? "" : user.optString("expiresAt", "");
                     String plan = user.optString("plan", "");
                     String displayName = user.optString("displayName", user.optString("name", ""));
+                    Boolean subActive = null;
+                    if (user.has("subscriptionActive") && !user.isNull("subscriptionActive")) {
+                        subActive = user.optBoolean("subscriptionActive", true);
+                    } else if (json.has("subscriptionActive") && !json.isNull("subscriptionActive")) {
+                        subActive = json.optBoolean("subscriptionActive", true);
+                    }
 
                     String packagesRaw = "";
                     JSONArray pkgs = user.optJSONArray("packages");
@@ -94,11 +106,17 @@ public final class AccountStatusRefresher {
                     String oldPlan = AuthPrefs.getPlan(app);
                     String oldPackages = AuthPrefs.getPackagesRaw(app);
                     String oldExpiresAt = AuthPrefs.getExpiresAt(app);
+                    Boolean oldSubActive = AuthPrefs.getSubscriptionActive(app);
 
                     AuthPrefs.updateAccountStatus(app, displayName, plan, packagesRaw, expiresAt);
+                    if (subActive != null) {
+                        AuthPrefs.setSubscriptionActive(app, subActive);
+                    }
                     AuthPrefs.setLastStatusRefreshMs(app, System.currentTimeMillis());
 
-                    boolean entitlementChanged = !oldPlan.equals(plan.trim())
+                    boolean subActiveChanged = (subActive != null && !subActive.equals(oldSubActive));
+                    boolean entitlementChanged = subActiveChanged
+                            || !oldPlan.equals(plan.trim())
                             || !oldPackages.equals(packagesRaw.trim())
                             || !oldExpiresAt.equals(expiresAt.trim());
                     if (entitlementChanged) {

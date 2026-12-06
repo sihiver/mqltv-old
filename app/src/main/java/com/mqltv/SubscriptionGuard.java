@@ -12,31 +12,30 @@ import java.util.Locale;
 import java.util.TimeZone;
 
 /**
- * Client-side subscription expiry guard.
- *
- * We store expiresAt (RFC3339) from /public/login response.
- * If now > expiresAt, we show ExpiredActivity and block playback.
+ * Client-side subscription expiry guard backed by server `subscriptionActive` flag
+ * and NTP/HTTP-synced server clock ({@link TimeSync}).
  */
 public final class SubscriptionGuard {
     private SubscriptionGuard() {}
 
     public static boolean isExpired(Context context) {
         if (context == null) return false;
+
+        Boolean subActive = AuthPrefs.getSubscriptionActive(context);
+        if (Boolean.FALSE.equals(subActive)) {
+            return true;
+        }
+
         String expiresAt = AuthPrefs.getExpiresAt(context);
-        android.util.Log.d("SubscriptionGuard", "isExpired: raw expiresAt='" + expiresAt + "'");
         if (expiresAt == null) return false;
         expiresAt = expiresAt.trim();
         if (expiresAt.isEmpty() || "null".equalsIgnoreCase(expiresAt)) {
-            android.util.Log.d("SubscriptionGuard", "isExpired: empty or null string, returning false");
             return false;
         }
 
         long expMs = parseRfc3339ToMillis(expiresAt);
-        android.util.Log.d("SubscriptionGuard", "isExpired: parsed expMs=" + expMs + " currentMs=" + System.currentTimeMillis());
         if (expMs <= 0) return false;
-        boolean res = System.currentTimeMillis() > expMs;
-        android.util.Log.d("SubscriptionGuard", "isExpired: returning " + res);
-        return res;
+        return TimeSync.currentTimeMillis() > expMs;
     }
 
     /**
@@ -51,6 +50,9 @@ public final class SubscriptionGuard {
     public static void showExpired(Context context) {
         if (context == null) return;
         final Context app = context.getApplicationContext();
+        // Tandai tidak aktif agar layar Expired tidak kedip keluar bila jam STB belum sinkron (mis. tahun 1970)
+        // atau ketika admin men-set status manual ke 'expired' sebelum tanggal berakhir.
+        AuthPrefs.setSubscriptionActive(app, Boolean.FALSE);
         new Handler(Looper.getMainLooper()).post(() -> {
             Intent i = new Intent(app, ExpiredActivity.class);
             // Hanya NEW_TASK (diperlukan karena launch dari Application context).
@@ -61,10 +63,10 @@ public final class SubscriptionGuard {
         });
     }
 
-    private static long parseRfc3339ToMillis(String input) {
+    static long parseRfc3339ToMillis(String input) {
         if (input == null) return -1;
         String s = input.trim();
-        if (s.isEmpty()) return -1;
+        if (s.isEmpty() || "null".equalsIgnoreCase(s)) return -1;
 
         // Normalize timezone:
         // - RFC3339 allows Z or +07:00; SimpleDateFormat with Z expects +0700.

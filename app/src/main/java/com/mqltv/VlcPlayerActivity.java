@@ -967,7 +967,10 @@ public class VlcPlayerActivity extends FragmentActivity {
         getIntent().putExtra(Constants.EXTRA_CHANNEL_ID, channel.getId());
 
         if (!LoginGuard.ensureLoggedIn(this, LoginActivity.DEST_LIVE_TV)) return;
-        if (!SubscriptionGuard.ensureNotExpired(this)) return;
+        if (!SubscriptionGuard.ensureNotExpired(this, channel)) {
+            finish();
+            return;
+        }
 
         vlcRetryCount = 0;
         uiHandler.removeCallbacks(vlcRetryRunnable);
@@ -1030,7 +1033,8 @@ public class VlcPlayerActivity extends FragmentActivity {
                         try { mediaPlayer.setVolume(100); } catch (Exception ignored) {}
                     }
                     if (result.subscriptionExpired) {
-                        SubscriptionGuard.showExpired(VlcPlayerActivity.this);
+                        SubscriptionGuard.showExpired(VlcPlayerActivity.this, channel);
+                        finish();
                     } else {
                         Toast.makeText(VlcPlayerActivity.this, result.errorMessage, Toast.LENGTH_LONG).show();
                     }

@@ -879,7 +879,10 @@ public class PlayerActivity extends FragmentActivity {
         getIntent().putExtra(Constants.EXTRA_CHANNEL_ID, channel.getId());
 
         if (!LoginGuard.ensureLoggedIn(this, LoginActivity.DEST_LIVE_TV)) return;
-        if (!SubscriptionGuard.ensureNotExpired(this)) return;
+        if (!SubscriptionGuard.ensureNotExpired(this, channel)) {
+            finish();
+            return;
+        }
 
         errorRetryCount = 0;
         idleHandler.removeCallbacks(retryRunnable);
@@ -945,7 +948,8 @@ public class PlayerActivity extends FragmentActivity {
                     isZapping = false;
                     if (player != null) player.setVolume(1f);
                     if (result.subscriptionExpired) {
-                        SubscriptionGuard.showExpired(PlayerActivity.this);
+                        SubscriptionGuard.showExpired(PlayerActivity.this, channel);
+                        finish();
                     } else {
                         Toast.makeText(PlayerActivity.this, result.errorMessage, Toast.LENGTH_LONG).show();
                     }

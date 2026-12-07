@@ -40,12 +40,24 @@ public final class PlayerIntents {
     }
 
     public static void launchPlayer(Context context, Channel channel, Runnable onLaunched) {
-        if (channel == null || context == null) return;
+        launchPlayer(context, channel, onLaunched, null);
+    }
+
+    public static void launchPlayer(Context context, Channel channel,
+                                    @Nullable Runnable onLaunched, @Nullable Runnable onFailed) {
+        if (channel == null || context == null) {
+            if (onFailed != null) MAIN_HANDLER.post(onFailed);
+            return;
+        }
+        SubscriptionGuard.rememberLastLaunchedChannel(channel);
 
         StreamInfoCache.Entry cached = StreamInfoCache.get(channel.getId());
         if (cached != null) {
             if (DrmCapabilities.isDashClearKeyUnsupportedOnThisDevice(cached.meta, cached.streamUrl)) {
-                MAIN_HANDLER.post(() -> Toast.makeText(context, DrmCapabilities.getDashClearKeyUnsupportedMessage(), Toast.LENGTH_LONG).show());
+                MAIN_HANDLER.post(() -> {
+                    Toast.makeText(context, DrmCapabilities.getDashClearKeyUnsupportedMessage(), Toast.LENGTH_LONG).show();
+                    if (onFailed != null) onFailed.run();
+                });
                 return;
             }
             MAIN_HANDLER.post(() -> dispatchPlayIntent(context, channel, cached.streamUrl, cached.meta, onLaunched));
@@ -61,18 +73,30 @@ public final class PlayerIntents {
             Call call = ChannelStreamResolver.newStreamCall(context, channel.getId());
             activeLaunchCall = call;
             ChannelStreamResolver.Result result = ChannelStreamResolver.executeStreamCall(channel.getId(), call);
-            if (result.canceled) return;
+            if (result.canceled) {
+                if (onFailed != null) MAIN_HANDLER.post(onFailed);
+                return;
+            }
             if (!result.success) {
                 if (result.subscriptionExpired) {
-                    MAIN_HANDLER.post(() -> SubscriptionGuard.showExpired(context));
+                    MAIN_HANDLER.post(() -> {
+                        SubscriptionGuard.showExpired(context, channel);
+                        if (onFailed != null) onFailed.run();
+                    });
                 } else {
-                    MAIN_HANDLER.post(() -> Toast.makeText(context, result.errorMessage, Toast.LENGTH_LONG).show());
+                    MAIN_HANDLER.post(() -> {
+                        Toast.makeText(context, result.errorMessage, Toast.LENGTH_LONG).show();
+                        if (onFailed != null) onFailed.run();
+                    });
                 }
                 return;
             }
 
             if (DrmCapabilities.isDashClearKeyUnsupportedOnThisDevice(result.meta, result.streamUrl)) {
-                MAIN_HANDLER.post(() -> Toast.makeText(context, DrmCapabilities.getDashClearKeyUnsupportedMessage(), Toast.LENGTH_LONG).show());
+                MAIN_HANDLER.post(() -> {
+                    Toast.makeText(context, DrmCapabilities.getDashClearKeyUnsupportedMessage(), Toast.LENGTH_LONG).show();
+                    if (onFailed != null) onFailed.run();
+                });
                 return;
             }
 

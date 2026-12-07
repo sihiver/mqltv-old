@@ -5,6 +5,8 @@ import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
 
+import androidx.annotation.Nullable;
+
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -14,9 +16,57 @@ import java.util.TimeZone;
 /**
  * Client-side subscription expiry guard backed by server `subscriptionActive` flag
  * and NTP/HTTP-synced server clock ({@link TimeSync}).
+ * Also remembers the channel the user attempted to watch so {@link ExpiredActivity}
+ * can automatically play it as soon as the subscription is renewed.
  */
 public final class SubscriptionGuard {
+    public static final String EXTRA_RESUME_CHANNEL_ID = "extra_resume_channel_id";
+    public static final String EXTRA_RESUME_CHANNEL_TITLE = "extra_resume_channel_title";
+    public static final String EXTRA_RESUME_CHANNEL_GROUP = "extra_resume_channel_group";
+    public static final String EXTRA_RESUME_CHANNEL_LOGO = "extra_resume_channel_logo";
+
+    @Nullable
+    private static volatile Channel sPendingChannel;
+    @Nullable
+    private static volatile Channel sLastLaunchedChannel;
+
     private SubscriptionGuard() {}
+
+    public static void rememberLastLaunchedChannel(@Nullable Channel channel) {
+        if (channel != null && channel.getId() > 0) {
+            sLastLaunchedChannel = channel;
+        }
+    }
+
+    public static void clearPendingChannel() {
+        sPendingChannel = null;
+    }
+
+    @Nullable
+    public static Channel consumePendingChannel(@Nullable Intent intent) {
+        Channel pending = sPendingChannel;
+        sPendingChannel = null;
+        if (pending != null && pending.getId() > 0) {
+            return pending;
+        }
+        if (intent != null) {
+            int id = intent.getIntExtra(EXTRA_RESUME_CHANNEL_ID, 0);
+            if (id > 0) {
+                String title = intent.getStringExtra(EXTRA_RESUME_CHANNEL_TITLE);
+                String group = intent.getStringExtra(EXTRA_RESUME_CHANNEL_GROUP);
+                String logo = intent.getStringExtra(EXTRA_RESUME_CHANNEL_LOGO);
+                return new Channel(
+                        id,
+                        title != null ? title : "",
+                        group != null ? group : "",
+                        logo != null ? logo : "",
+                        true,
+                        0
+                );
+            }
+        }
+        return null;
+    }
 
     public static boolean isExpired(Context context) {
         if (context == null) return false;
@@ -38,27 +88,44 @@ public final class SubscriptionGuard {
         return TimeSync.currentTimeMillis() > expMs;
     }
 
-    /**
-     * Returns true if user can proceed. If expired, navigates to ExpiredActivity and returns false.
-     */
     public static boolean ensureNotExpired(Context context) {
+        return ensureNotExpired(context, null);
+    }
+
+    /**
+     * Returns true if user can proceed. If expired, remembers {@code targetChannel},
+     * navigates to ExpiredActivity, and returns false.
+     */
+    public static boolean ensureNotExpired(Context context, @Nullable Channel targetChannel) {
         if (!isExpired(context)) return true;
-        showExpired(context);
+        showExpired(context, targetChannel);
         return false;
     }
 
     public static void showExpired(Context context) {
+        showExpired(context, sLastLaunchedChannel);
+    }
+
+    public static void showExpired(Context context, @Nullable Channel targetChannel) {
         if (context == null) return;
         final Context app = context.getApplicationContext();
-        // Tandai tidak aktif agar layar Expired tidak kedip keluar bila jam STB belum sinkron (mis. tahun 1970)
-        // atau ketika admin men-set status manual ke 'expired' sebelum tanggal berakhir.
+        final Channel channelToResume = (targetChannel != null && targetChannel.getId() > 0)
+                ? targetChannel
+                : sLastLaunchedChannel;
+        if (channelToResume != null && channelToResume.getId() > 0) {
+            sPendingChannel = channelToResume;
+        }
+
         AuthPrefs.setSubscriptionActive(app, Boolean.FALSE);
         new Handler(Looper.getMainLooper()).post(() -> {
             Intent i = new Intent(app, ExpiredActivity.class);
-            // Hanya NEW_TASK (diperlukan karena launch dari Application context).
-            // Jangan pakai CLEAR_TASK — itu menghapus back stack sehingga
-            // finish() tidak bisa kembali ke grid dan app langsung tutup.
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if (channelToResume != null && channelToResume.getId() > 0) {
+                i.putExtra(EXTRA_RESUME_CHANNEL_ID, channelToResume.getId());
+                i.putExtra(EXTRA_RESUME_CHANNEL_TITLE, channelToResume.getTitle());
+                i.putExtra(EXTRA_RESUME_CHANNEL_GROUP, channelToResume.getGroupTitle());
+                i.putExtra(EXTRA_RESUME_CHANNEL_LOGO, channelToResume.getLogoUrl());
+            }
             app.startActivity(i);
         });
     }
@@ -68,12 +135,9 @@ public final class SubscriptionGuard {
         String s = input.trim();
         if (s.isEmpty() || "null".equalsIgnoreCase(s)) return -1;
 
-        // Normalize timezone:
-        // - RFC3339 allows Z or +07:00; SimpleDateFormat with Z expects +0700.
         if (s.endsWith("Z")) {
             s = s.substring(0, s.length() - 1) + "+0000";
         } else {
-            // Convert trailing "+HH:MM" / "-HH:MM" into "+HHMM" / "-HHMM"
             int len = s.length();
             if (len >= 6) {
                 char sign = s.charAt(len - 6);
@@ -83,7 +147,6 @@ public final class SubscriptionGuard {
             }
         }
 
-        // Try with milliseconds then without.
         Date d = tryParse(s, "yyyy-MM-dd'T'HH:mm:ss.SSSZ");
         if (d == null) d = tryParse(s, "yyyy-MM-dd'T'HH:mm:ssZ");
         return d != null ? d.getTime() : -1;
@@ -93,7 +156,6 @@ public final class SubscriptionGuard {
         try {
             SimpleDateFormat fmt = new SimpleDateFormat(pattern, Locale.US);
             fmt.setLenient(false);
-            // Pattern includes offset, but enforce UTC as a base.
             fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
             return fmt.parse(s);
         } catch (ParseException ignored) {

@@ -134,13 +134,13 @@ public class ChannelCardAdapter extends RecyclerView.Adapter<ChannelCardAdapter.
 
         View clickTarget = holder.card != null ? holder.card : holder.itemView;
         clickTarget.setOnClickListener(v -> {
-            if (!LoginGuard.ensureLoggedIn(v.getContext())) return;
-            if (!SubscriptionGuard.ensureNotExpired(v.getContext())) return;
-
             int pos = holder.getBindingAdapterPosition();
             if (pos == RecyclerView.NO_POSITION || pos < 0 || pos >= items.size()) return;
             Channel fresh = items.get(pos);
             if (fresh == null) return;
+
+            if (!LoginGuard.ensureLoggedIn(v.getContext())) return;
+            if (!SubscriptionGuard.ensureNotExpired(v.getContext(), fresh)) return;
 
             if (listener != null) {
                 listener.onChannelClicked(fresh, pos);

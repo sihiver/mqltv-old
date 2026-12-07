@@ -334,7 +334,9 @@ public class RadioPlayerActivity extends Activity {
                 if (isFinishing() || player == null) return;
                 if (!result.success) {
                     if (result.subscriptionExpired) {
-                        SubscriptionGuard.showExpired(RadioPlayerActivity.this);
+                        Channel current = PlaybackAccessEnforcer.extractChannelFromPlayer(RadioPlayerActivity.this);
+                        SubscriptionGuard.showExpired(RadioPlayerActivity.this, current);
+                        finish();
                     } else {
                         tvStatus.setText(result.errorMessage);
                     }

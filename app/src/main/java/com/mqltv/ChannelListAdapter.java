@@ -35,7 +35,7 @@ public class ChannelListAdapter extends RecyclerView.Adapter<ChannelListAdapter.
         holder.title.setText(c.getTitle());
         holder.title.setOnClickListener(v -> {
             if (!LoginGuard.ensureLoggedIn(v.getContext())) return;
-            if (!SubscriptionGuard.ensureNotExpired(v.getContext())) return;
+            if (!SubscriptionGuard.ensureNotExpired(v.getContext(), c)) return;
             RecentChannelsStore.record(v.getContext(), c);
             PlayerIntents.launchPlayer(v.getContext(), c);
         });

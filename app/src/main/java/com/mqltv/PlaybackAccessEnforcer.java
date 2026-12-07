@@ -1,16 +1,44 @@
 package com.mqltv;
 
 import android.app.Activity;
+import android.content.Intent;
+
+import java.util.List;
 
 /**
  * Enforces playback access while a player activity is running.
- *
- * Why: if admin disables/expires an account while user is already playing,
- * the user could keep watching until they leave the player. This helper
- * re-checks login + subscription status and stops playback when no longer allowed.
  */
 public final class PlaybackAccessEnforcer {
     private PlaybackAccessEnforcer() {}
+
+    public static Channel extractChannelFromPlayer(Activity activity) {
+        if (activity == null || activity.getIntent() == null) return null;
+        Intent intent = activity.getIntent();
+        int channelId = intent.getIntExtra(Constants.EXTRA_CHANNEL_ID, 0);
+        if (channelId <= 0) return null;
+
+        try {
+            List<Channel> cached = PlaylistRepository.getCachedInstant(activity.getApplicationContext());
+            for (Channel ch : cached) {
+                if (ch != null && ch.getId() == channelId) {
+                    return ch;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        String title = intent.getStringExtra(Constants.EXTRA_TITLE);
+        String logo = intent.getStringExtra(Constants.EXTRA_LOGO);
+        String group = (activity instanceof RadioPlayerActivity) ? "Radio" : "";
+        return new Channel(
+                channelId,
+                title != null ? title : "",
+                group,
+                logo != null ? logo : "",
+                true,
+                0
+        );
+    }
 
     /**
      * Ensures user is logged in and not expired.
@@ -28,7 +56,8 @@ public final class PlaybackAccessEnforcer {
             return false;
         }
 
-        if (!SubscriptionGuard.ensureNotExpired(activity)) {
+        Channel currentChannel = extractChannelFromPlayer(activity);
+        if (!SubscriptionGuard.ensureNotExpired(activity, currentChannel)) {
             try {
                 activity.finish();
             } catch (Throwable ignored) {
@@ -49,7 +78,6 @@ public final class PlaybackAccessEnforcer {
             return;
         }
 
-        // Fast local check first.
         if (!ensureAccessOrFinish(activity, afterLoginDest)) {
             if (onDone != null) onDone.run();
             return;

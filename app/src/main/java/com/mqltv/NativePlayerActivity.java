@@ -358,7 +358,10 @@ public class NativePlayerActivity extends Activity {
         getIntent().putExtra(Constants.EXTRA_CHANNEL_ID, channel.getId());
 
         if (!LoginGuard.ensureLoggedIn(this, LoginActivity.DEST_LIVE_TV)) return;
-        if (!SubscriptionGuard.ensureNotExpired(this)) return;
+        if (!SubscriptionGuard.ensureNotExpired(this, channel)) {
+            finish();
+            return;
+        }
 
         nativeErrorRetryCount = 0;
         useLocalProxy = false;
@@ -408,7 +411,8 @@ public class NativePlayerActivity extends Activity {
                     showLoading(false);
                     setMuted(false);
                     if (result.subscriptionExpired) {
-                        SubscriptionGuard.showExpired(NativePlayerActivity.this);
+                        SubscriptionGuard.showExpired(NativePlayerActivity.this, channel);
+                        finish();
                     } else {
                         Toast.makeText(NativePlayerActivity.this, result.errorMessage, Toast.LENGTH_LONG).show();
                     }

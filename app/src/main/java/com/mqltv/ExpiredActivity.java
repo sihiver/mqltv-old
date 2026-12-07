@@ -18,8 +18,9 @@ import java.util.Locale;
 
 /**
  * Full-screen screen shown when subscription is expired.
- * Automatically polls backend every 10 seconds while open so that once Admin renews
- * the subscription, this screen closes automatically and restores TV access.
+ * Automatically polls backend every 10 seconds while open; once Admin activates/renews
+ * the subscription, automatically plays the channel the user selected (or returns to grid
+ * if no channel was pending).
  */
 public class ExpiredActivity extends FragmentActivity {
 
@@ -29,6 +30,7 @@ public class ExpiredActivity extends FragmentActivity {
     private TextView clockView;
     private MediaPlayer mediaPlayer;
     private boolean statusCheckInFlight = false;
+    private boolean isAutoLaunchingChannel = false;
 
     private final Runnable clockTick = new Runnable() {
         @Override
@@ -44,20 +46,20 @@ public class ExpiredActivity extends FragmentActivity {
     private final Runnable statusPollRunnable = new Runnable() {
         @Override
         public void run() {
-            if (isFinishing() || !AuthPrefs.isLoggedIn(ExpiredActivity.this)) return;
+            if (isFinishing() || isAutoLaunchingChannel || !AuthPrefs.isLoggedIn(ExpiredActivity.this)) return;
             checkRenewalNow();
             clockHandler.postDelayed(this, STATUS_POLL_INTERVAL_MS);
         }
     };
 
     private void checkRenewalNow() {
-        if (statusCheckInFlight || isFinishing()) return;
+        if (statusCheckInFlight || isAutoLaunchingChannel || isFinishing()) return;
         if (!AuthPrefs.isLoggedIn(this)) return;
         statusCheckInFlight = true;
         android.util.Log.d("ExpiredActivity", "Checking subscription renewal status...");
         AccountStatusRefresher.refresh(this, () -> {
             statusCheckInFlight = false;
-            if (isFinishing()) return;
+            if (isFinishing() || isAutoLaunchingChannel) return;
             if (!AuthPrefs.isLoggedIn(ExpiredActivity.this)) {
                 finish();
                 return;
@@ -65,27 +67,49 @@ public class ExpiredActivity extends FragmentActivity {
             boolean expired = SubscriptionGuard.isExpired(ExpiredActivity.this);
             android.util.Log.d("ExpiredActivity", "Status check done. still expired=" + expired);
             if (!expired) {
-                android.util.Log.d("ExpiredActivity", "Subscription renewed! Closing ExpiredActivity.");
-                PlaylistRepository.forceRefreshAsync(getApplicationContext(), null);
-                finish();
+                isAutoLaunchingChannel = true;
+                clockHandler.removeCallbacks(statusPollRunnable);
+                stopBacksound();
+
+                final android.content.Context appCtx = getApplicationContext();
+                PlaylistRepository.forceRefreshAsync(appCtx, null);
+
+                Channel resumeChannel = SubscriptionGuard.consumePendingChannel(getIntent());
+                if (resumeChannel != null && resumeChannel.getId() > 0) {
+                    android.util.Log.d("ExpiredActivity", "Subscription renewed! Auto-playing channel id=" + resumeChannel.getId());
+                    RecentChannelsStore.record(ExpiredActivity.this, resumeChannel);
+                    PlayerIntents.launchPlayer(
+                            ExpiredActivity.this,
+                            resumeChannel,
+                            this::finish,
+                            this::finish
+                    );
+                } else {
+                    android.util.Log.d("ExpiredActivity", "Subscription renewed! No pending channel, closing ExpiredActivity.");
+                    finish();
+                }
             }
         });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
 
-        // Mulai polling status segera & setiap 10 detik selama layar Expired tampil
-        clockHandler.removeCallbacks(statusPollRunnable);
-        clockHandler.post(statusPollRunnable);
+        if (!isAutoLaunchingChannel) {
+            clockHandler.removeCallbacks(statusPollRunnable);
+            clockHandler.post(statusPollRunnable);
+            startBacksound();
+        }
 
-        // Mulai jam saat layar aktif kembali
         clockHandler.removeCallbacks(clockTick);
         clockHandler.post(clockTick);
-
-        // Mulai backsound
-        startBacksound();
     }
 
     @Override
@@ -103,7 +127,6 @@ public class ExpiredActivity extends FragmentActivity {
         releaseBacksound();
     }
 
-    /** Mulai memutar backsound looping. Tidak crash jika file tidak ada. */
     private void startBacksound() {
         if (mediaPlayer != null) {
             if (!mediaPlayer.isPlaying()) mediaPlayer.start();
@@ -122,7 +145,6 @@ public class ExpiredActivity extends FragmentActivity {
         }
     }
 
-    /** Pause backsound (posisi tetap tersimpan). */
     private void stopBacksound() {
         try {
             if (mediaPlayer != null && mediaPlayer.isPlaying()) {
@@ -131,7 +153,6 @@ public class ExpiredActivity extends FragmentActivity {
         } catch (Exception ignored) {}
     }
 
-    /** Lepaskan resource MediaPlayer sepenuhnya. */
     private void releaseBacksound() {
         try {
             if (mediaPlayer != null) {
@@ -178,6 +199,7 @@ public class ExpiredActivity extends FragmentActivity {
         Button btn = findViewById(R.id.expired_btn_refresh);
         if (btn != null) {
             btn.setOnClickListener(v -> {
+                SubscriptionGuard.clearPendingChannel();
                 AccountStatusRefresher.refresh(getApplicationContext(), null);
                 finish();
             });
@@ -187,6 +209,7 @@ public class ExpiredActivity extends FragmentActivity {
 
     @Override
     public void onBackPressed() {
+        SubscriptionGuard.clearPendingChannel();
         AccountStatusRefresher.refresh(getApplicationContext(), null);
         finish();
     }

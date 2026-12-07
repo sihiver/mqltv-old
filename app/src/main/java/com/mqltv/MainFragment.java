@@ -34,7 +34,7 @@ public class MainFragment extends BrowseSupportFragment {
             Channel channel = (Channel) item;
 
             if (!LoginGuard.ensureLoggedIn(requireContext())) return;
-            if (!SubscriptionGuard.ensureNotExpired(requireContext())) return;
+            if (!SubscriptionGuard.ensureNotExpired(requireContext(), channel)) return;
             PlayerIntents.launchPlayer(requireContext(), channel);
         });
 

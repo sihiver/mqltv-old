@@ -95,7 +95,7 @@ public final class LiveTvChannelGridAdapter extends RecyclerView.Adapter<LiveTvC
         holder.itemView.setOnClickListener(v -> {
             if (c == null) return;
             if (!LoginGuard.ensureLoggedIn(v.getContext(), LoginActivity.DEST_LIVE_TV)) return;
-            if (!SubscriptionGuard.ensureNotExpired(v.getContext())) return;
+            if (!SubscriptionGuard.ensureNotExpired(v.getContext(), c)) return;
             RecentChannelsStore.record(v.getContext(), c);
             PlayerIntents.launchPlayer(v.getContext(), c);
         });

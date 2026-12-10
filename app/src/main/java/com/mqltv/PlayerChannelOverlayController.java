@@ -1233,6 +1233,10 @@ public final class PlayerChannelOverlayController {
     }
 
     private static Bitmap downloadBitmapOnce(String urlString) {
+        if (urlString == null || (!urlString.startsWith("http://") && !urlString.startsWith("https://"))) {
+            Log.w(TAG, "Ignoring channel logo with unsupported URL scheme");
+            return null;
+        }
         try {
             String host = null;
             try {
@@ -1255,6 +1259,9 @@ public final class PlayerChannelOverlayController {
             }
         } catch (IOException e) {
             Log.w(TAG, "Logo download failed for " + urlString + ": " + e.getMessage());
+            return null;
+        } catch (IllegalArgumentException e) {
+            Log.w(TAG, "Ignoring invalid channel logo URL: " + e.getMessage());
             return null;
         }
     }
